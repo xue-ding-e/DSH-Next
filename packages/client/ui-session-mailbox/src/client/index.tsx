@@ -6,16 +6,16 @@ import type {} from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import mailboxRemote from '@deepseek-ai/dsh-api-session-mailbox-controller/remote'
 import { draftPartition, sessionDraftStore, type MailboxDraftStore } from './drafts.ts'
 import { MailboxDialog } from './MailboxDialog.tsx'
 import type { MailboxRemote } from './transport.ts'
 import { NS, en, zh, type MailboxKey } from './locales.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap { 'session-mailbox': MailboxKey }
 }
 

@@ -1,7 +1,7 @@
 /** V4 framing with native tool-role admission and released physical rows. */
 
 import { SessionFormatError, isSessionFormatJsonObject } from '@deepseek-ai/dsh-session-format'
-import type { SessionFormatCodec, SessionFormatCurrentEncoder, SessionFormatHeader, SessionFormatEvent } from '@deepseek-ai/dsh-session-format'
+import type { SessionFormatCodec, SessionFormatCurrentEncoder, SessionFormatHeader, SessionFormatEvent, SessionFormatJsonObject } from '@deepseek-ai/dsh-session-format'
 import { releasedV2SessionFormatCodec } from '@deepseek-ai/dsh-session-format-v2-to-v3'
 import { assertV4SourceRowAdmission } from './message-sources.ts'
 import { assertV4RetiredSyntax } from './retired-syntax.ts'
@@ -11,9 +11,39 @@ import { assertV4ForkResult } from './fork-result.ts'
 import { assertV4ToolResultMessage } from './tool-role.ts'
 import { assertReleasedV4Header } from './validation.ts'
 
-function physicalV2(value: unknown): SessionFormatHeader {
+/**
+ * Split the V4-only `side` origin from a header, because the frozen V2 header codec admits only `subagent`.
+ * @param header - V4 header object.
+ * @returns the header for the V2 codec and the origin fields to restore on its result.
+ */
+function splitSideOrigin(header: Readonly<Record<string, unknown>>): readonly [Readonly<Record<string, unknown>>, { readonly origin?: 'side' }] {
+  const { origin, ...rest } = header
+  return origin === 'side' ? [rest, { origin }] : [header, {}]
+}
+
+function physicalV2(value: unknown): readonly [SessionFormatHeader, { readonly origin?: 'side' }] {
   if (!isSessionFormatJsonObject(value) || value['version'] !== 4) throw new SessionFormatError('expected format v4 physical header')
-  return { ...value, version: 2 } as SessionFormatHeader
+  const [header, side] = splitSideOrigin(value)
+  return [{ ...header, version: 2 } as SessionFormatHeader, side]
+}
+
+/** Validate V4 replacement coordinates before tail recovery can discard the row. */
+function assertConversationOp(row: Readonly<Record<string, unknown>>): void {
+  const op = row['conversationOp']
+  if (op === undefined) return
+  const surfaceOp = row['surfaceOp']
+  if (row['type'] !== 'user/message' || !isSessionFormatJsonObject(surfaceOp) || surfaceOp['op'] !== 'replace'
+    || !isSessionFormatJsonObject(op) || op['op'] !== 'replace' || Object.keys(op).length !== 3) {
+    throw new SessionFormatError('format v4 conversationOp requires a user/message with replacement surfaceOp')
+  }
+  const start = op['start']
+  const end = op['end']
+  const seq = row['seq']
+  if (typeof start !== 'number' || !Number.isSafeInteger(start) || start < 0
+    || typeof end !== 'number' || !Number.isSafeInteger(end) || end < start
+    || typeof seq !== 'number' || !Number.isSafeInteger(seq) || end >= seq) {
+    throw new SessionFormatError('format v4 conversationOp must reference an earlier event range')
+  }
 }
 
 /**
@@ -23,15 +53,25 @@ function physicalV2(value: unknown): SessionFormatHeader {
 export const releasedV4SessionFormatCodec = Object.freeze({
   version: 4,
   decodeHeader(value: unknown) {
-    return { ...releasedV2SessionFormatCodec.decodeHeader(physicalV2(value)), version: 4 }
+    const [header, side] = physicalV2(value)
+    return { ...releasedV2SessionFormatCodec.decodeHeader(header), ...side, version: 4 }
   },
   createDecoder(value, recovery) {
-    const decoder = releasedV2SessionFormatCodec.createDecoder(physicalV2(value), recovery)
+    const [header, side] = physicalV2(value)
+    const decoder = releasedV2SessionFormatCodec.createDecoder(header, recovery)
     return {
       ...decoder,
-      header: { ...decoder.header, version: 4 },
+      header: { ...decoder.header, ...side, version: 4 },
       decodeRow(row, context) {
         assertV4RowAdmission(row)
+        if (isSessionFormatJsonObject(row) && row['conversationOp'] !== undefined) {
+          const { conversationOp, ...physical } = row
+          decoder.decodeRow(physical, {
+            emitRun: context.emitRun.bind(context),
+            emitEvent: event => context.emitEvent({ ...event, conversationOp: conversationOp as SessionFormatJsonObject }),
+          })
+          return
+        }
         decoder.decodeRow(row, {
           emitRun: context.emitRun.bind(context),
           emitEvent: context.emitEvent.bind(context),
@@ -41,7 +81,9 @@ export const releasedV4SessionFormatCodec = Object.freeze({
   },
   encodeHeader(header, inheritedEventCount) {
     assertReleasedV4Header(header)
-    return { ...releasedV2SessionFormatCodec.encodeHeader({ ...header, version: 2 }, inheritedEventCount), version: 4 }
+    const [v2, side] = splitSideOrigin(header)
+    const physical = releasedV2SessionFormatCodec.encodeHeader({ ...v2, version: 2 } as SessionFormatHeader, inheritedEventCount)
+    return { ...physical, ...side, version: 4 }
   },
   encodeEvent(event: SessionFormatEvent) {
     if (event.type === 'developer/message' && event['ignorable'] === true) {
@@ -61,6 +103,7 @@ export const releasedV4SessionFormatCodec = Object.freeze({
  */
 export function assertV4RowAdmission(row: unknown, knownEventTypes?: ReadonlySet<string>): void {
   if (isSessionFormatJsonObject(row)) {
+    assertConversationOp(row)
     if (row['type'] === 'developer/message' && row['ignorable'] === true
       && knownEventTypes?.has('developer/message') !== true) return
     assertV4DeveloperData(row as unknown as SessionFormatEvent)

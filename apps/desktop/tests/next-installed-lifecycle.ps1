@@ -152,15 +152,19 @@ Start-Installed $baselineVersion @($Installer, $Version)
 Wait-ForUpdaterRestart
 Start-Installed $Version
 Assert-Data
+& node (Join-Path $PSScriptRoot 'fixtures\next-installed-plugin-preflight.mjs') $root $exe
+if ($LASTEXITCODE -ne 0) { throw "Installed CLI archive preflight verification failed for $Version." }
 $installedHash = (Get-FileHash -LiteralPath $asar -Algorithm SHA256).Hash
 Install-Next $Installer
 if ((Get-FileHash -LiteralPath $asar -Algorithm SHA256).Hash -cne $installedHash) { throw 'Same-version repair changed the installed archive.' }
 $afterRepair = Invoke-CommandWorker 'inspect'
 if (-not $afterRepair.managed -or -not $afterRepair.available) { throw 'Upgrade or repair changed command ownership.' }
-$removedCommand = Invoke-CommandWorker 'remove' $afterRepair.fingerprint
-if ($removedCommand.managed -or $removedCommand.available) { throw 'The installed command worker left its registration behind.' }
 Remove-Next
 if (Test-Path -LiteralPath $protocol) { throw 'The owned protocol handler survived uninstall.' }
+if ((Get-ItemPropertyValue -LiteralPath $commandOwner -Name Directory -ErrorAction SilentlyContinue) -or
+    ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' -contains $cliDirectory)) {
+    throw 'The owned Next command registration survived uninstall.'
+}
 
 Install-Next $Installer
 $commandKey = New-Item -Path "$protocol\shell\open\command" -Force

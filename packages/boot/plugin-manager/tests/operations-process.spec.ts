@@ -2,11 +2,13 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it, onTestFinished } from 'vitest'
-import { initProfile } from '@deepseek-ai/dsh-app-boot'
-import { runProfilePnpm, type PackageOperationOptions } from '../src/operations.ts'
+import { getDshRuntimeVersion, initProfile, readProfileManifest } from '@deepseek-ai/dsh-app-boot'
+import { runPluginCommand, runProfilePnpm, type PackageOperationOptions } from '../src/operations.ts'
+import { packTestArchive } from './archive-fixture.ts'
 
 /** Holds the inherited pipes until its stop file appears, and ends on its own after a minute. */
 const HOLDER_SCRIPT = `
@@ -159,4 +161,75 @@ it('waits for a run recorded by an exited operation before starting its own', as
   const outcome = await runProfilePnpm(context, ['list'], options)
   expect(outcome).toMatchObject({ exitCode: 0, output: 'started after\n' })
   expect(existsSync(join(dir, '.plugin-manager', 'run.json'))).toBe(false)
+})
+
+it('checks the entire named local archive batch before pnpm and installs it after an exact exemption', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'manager-archives-'))
+  onTestFinished(() => { rmSync(home, { recursive: true, force: true }) })
+  const dir = join(home, 'profiles', 'test')
+  const installAnchor = join(home, 'package.json')
+  writeFileSync(installAnchor, '{}\n')
+  initProfile(dir, [])
+
+  const packs = join(home, 'test packs')
+  mkdirSync(packs)
+  for (const [name, range, extension] of [['compatible', '*', 'tar.gz'], ['incompatible', '999.0.0', 'tgz']] as const) {
+    const source = join(packs, name)
+    mkdirSync(source)
+    writeFileSync(join(source, 'package.json'), JSON.stringify({ name, version: '1.0.0', engines: { dsh: range } }))
+    packTestArchive(join(packs, `${name}.${extension}`), source)
+  }
+  const manifest = join(dir, 'package.json')
+  const lockfile = join(dir, 'pnpm-lock.yaml')
+  const sentinel = join(dir, 'node_modules', 'existing-package', 'sentinel')
+  mkdirSync(join(dir, 'node_modules', 'existing-package'), { recursive: true })
+  writeFileSync(sentinel, Buffer.from([0xff, 0x00, 0x0d, 0x0a]))
+  writeFileSync(lockfile, "lockfileVersion: '9.0'\r\n\r\nimporters:\r\n  .: {}\r\n")
+  const initialFiles = [manifest, lockfile, sentinel].map(file => ({ file, bytes: readFileSync(file) }))
+
+  const invocationLog = join(home, 'pnpm-invocations')
+  const pnpm = fileURLToPath(new URL('../../../../node_modules/pnpm/bin/pnpm.mjs', import.meta.url))
+  const logger = `data:text/javascript,${encodeURIComponent(
+    `import { appendFileSync } from 'node:fs'
+if (process.argv[1] === ${JSON.stringify(pnpm)}) appendFileSync(${JSON.stringify(invocationLog)}, process.argv[2] + '\\n')`,
+  )}`
+  const context = { home, profile: 'test', installAnchor, cwd: home }
+  const config = join(home, 'test.npmrc')
+  writeFileSync(config, '')
+  const options: PackageOperationOptions = {
+    command: process.execPath, args: ['--expose-internals', '--import', logger, pnpm],
+    execution: 'service', outputBytes: 8192, activateNewBundles: false,
+    env: { npm_config_userconfig: config, npm_config_globalconfig: config },
+  }
+  const specs = ['test packs/compatible.tar.gz', 'file:test packs/incompatible.tgz'] as const
+  const flags = ['--offline', '--ignore-scripts', `--store-dir=${join(home, 'store')}`, `--cache-dir=${join(home, 'cache')}`]
+
+  for (const [operation, good, bad] of [
+    ['add', join(packs, 'compatible.tar.gz'), 'file:./test packs/incompatible.tgz'],
+    ['install', ...specs],
+  ] as const) {
+    const result = await runPluginCommand(context, [operation, good, bad, ...flags], options)
+    expect(result).toMatchObject({
+      exitCode: 1,
+      incompatible: [{ name: 'incompatible', version: '1.0.0', runtimeVersion: getDshRuntimeVersion(), requirements: { 'engines.dsh': '999.0.0' } }],
+    })
+    expect(result.output).toContain('nothing was installed')
+    expect(readFileSync(result.logPath, 'utf8')).toContain('incompatible@1.0.0')
+    expect(existsSync(invocationLog)).toBe(false)
+    for (const { file, bytes } of initialFiles) expect(readFileSync(file)).toEqual(bytes)
+    for (const name of ['compatible', 'incompatible']) expect(existsSync(join(dir, 'node_modules', name))).toBe(false)
+  }
+
+  writeFileSync(join(dir, 'compatibility.json'), JSON.stringify({ 'incompatible@1.0.0': [getDshRuntimeVersion()] }))
+  const installed = await runPluginCommand(context, ['install', ...specs, ...flags], options)
+  expect(installed.exitCode, installed.output).toBe(0)
+  expect(readFileSync(invocationLog, 'utf8')).toBe('install\n')
+  const dependencies = readProfileManifest('dsh', dir).dependencies
+  for (const [name, extension] of [['compatible', 'tar.gz'], ['incompatible', 'tgz']] as const) {
+    expect(JSON.parse(readFileSync(join(dir, 'node_modules', name, 'package.json'), 'utf8'))).toMatchObject({ name, version: '1.0.0' })
+    const recorded = dependencies?.[name]
+    expect(recorded).toMatch(/^file:/)
+    expect(resolve(dir, recorded?.slice('file:'.length) ?? '')).toBe(join(packs, `${name}.${extension}`))
+  }
+  expect(readFileSync(lockfile, 'utf8')).toContain('test packs/incompatible.tgz')
 })

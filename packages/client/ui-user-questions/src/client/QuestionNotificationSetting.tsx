@@ -1,8 +1,8 @@
 /** Desktop setting for system notifications about answerable questions. */
 import type {
   HostObservable, InjectFace, PropsHooks, PropsLocale, PropsRuntime,
-} from '@deepseek-ai/dsh-client-ui-slots'
-import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-slots/client'
+import { Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import css from './QuestionNotificationSetting.module.css'
 
 /** Preference state and mutation supplied by the question plugin. */

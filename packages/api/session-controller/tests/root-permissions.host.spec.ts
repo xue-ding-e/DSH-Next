@@ -243,6 +243,11 @@ describe('explicit root permission Remote calls', () => {
     const stale = await call('prepareRoots', { request: { sessionId: agent.id } }) as RootApprovalPreview
     const previous = agent.ctx.get('sandboxPolicy')
     await policyFiber?.dispose()
+    expect(agent.ctx.get('sandboxPolicy')).toBeUndefined()
+    await expect(call('roots', { request: { sessionId: agent.id } })).rejects.toMatchObject({
+      code: 'session/roots-refused',
+      message: 'Directory permission policy is unavailable',
+    })
     await ownerCtx.plugin(SandboxPolicy, { mode: 'read-only', workspaceRoot: primary })
     await expect(call('confirmRoots', { request: { sessionId: agent.id, nonce: stale.nonce } })).rejects.toThrow()
     expect(previous?.resolve({ session: agent.session }).additionalWritableRoots).toBeUndefined()

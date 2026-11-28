@@ -1,6 +1,7 @@
 /** Current-tree persistence history rejects uncovered and incorrectly acknowledged type changes. */
 
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix, resolve } from 'node:path'
@@ -123,6 +124,27 @@ function replaceRootNode(node: Record<string, unknown>): (value: SnapshotText) =
 
 const BASE_ID = '2026-09-11-baseline'
 const NEXT_ID = '2026-09-11-change'
+const OTHER_ID = '2026-09-12-other-source'
+const MERGE_ID = '2026-09-13-merge'
+
+function mergeEntry(schema: PersistenceSchemaInventory, parents: readonly PersistenceHistoryEntry[]): PersistenceHistoryEntry {
+  const merged = entry(MERGE_ID, schema, null)
+  return { ...merged, record: { ...merged.record, schemaVersion: 2, changes: merged.record.changes.map(change => ({
+    ...change, previous: parents.map(parent => ({
+      id: parent.record.id, before: parent.snapshot.roots.find(root => root.key === change.root)?.digest ?? null,
+    })),
+  })) } }
+}
+
+function writeEntry(directory: string, history: PersistenceHistoryEntry): string {
+  const { id } = history.record
+  const declaration = JSON.stringify(history.record, null, 2) + '\n'
+  const source = `---\nkind: persistence-change\n---\n\n\`\`\`yaml persistence-change\n${declaration}\`\`\`\n`
+  const schema = encodePersistenceSnapshot(history.snapshot)
+  for (const suffix of ['.md', '.zh.md']) writeFileSync(join(directory, `${id}${suffix}`), source)
+  writeFileSync(join(directory, `${id}.schema.json`), schema)
+  return createHash('sha256').update(JSON.stringify([declaration, schema])).digest('hex')
+}
 
 function historicalSurface(operation: 'required' | 'optional' | 'absent', event = 'example/value'): PersistenceSchemaInventory {
   const nodes: SchemaNode[] = [
@@ -617,6 +639,49 @@ describe('persistence history verification', () => {
     expect(() => validatePersistenceHistory([base, cycle])).toThrow('cycle')
   })
 
+  it('requires an explicit merge to reach a unique tip and validates every parent digest', () => {
+    const base = entry(BASE_ID, inventory(), null, true)
+    const left = entry(NEXT_ID, onlyEvent(inventory({ value: 'string', 'left?': 'number' })), BASE_ID)
+    const right = entry(OTHER_ID, onlyEvent(inventory({ value: 'string', 'right?': 'boolean' })), BASE_ID)
+    const current = onlyEvent(inventory({ value: 'string', 'left?': 'number', 'right?': 'boolean' }))
+    const merge = mergeEntry(current, [left, right])
+    const key = current.roots[0]!.key
+    expect(validatePersistenceHistory([base, left, right, merge]).tips.get(key)?.id).toBe(MERGE_ID)
+    for (const predecessor of [left, right]) {
+      const corrupted = { ...predecessor, record: { ...predecessor.record, id: '2026-09-14-missing' } }
+      expect(() => validatePersistenceHistory([base, left, right, mergeEntry(current, [corrupted, predecessor === left ? right : left])]))
+        .toThrow('missing predecessor')
+      const wrongRoot = onlyEvent(inventory({ value: 'string', 'wrong?': 'string' }))
+      const wrongDigest = { ...predecessor, snapshot: wrongRoot }
+      expect(() => validatePersistenceHistory([base, left, right, mergeEntry(current, [wrongDigest, predecessor === left ? right : left])]))
+        .toThrow('before digest mismatch')
+    }
+    const leftover = entry('2026-09-14-extra-branch', onlyEvent(inventory({ value: 'string', 'extra?': 'boolean' })), BASE_ID)
+    expect(() => validatePersistenceHistory([base, left, right, merge, leftover])).toThrow('forked persistence history')
+    expect(() => validatePersistenceHistory([base, left, right, mergeEntry(current, [left, left])])).toThrow('distinct predecessors')
+    expect(() => validatePersistenceHistory([base, left, right, mergeEntry(current, [base, left, right])])).toThrow('and its descendant')
+  })
+
+  it('allows a merge to retain one parent schema and still checks header transitions from all parents', () => {
+    const base = entry(BASE_ID, inventory(), null, true)
+    const eventSchema = onlyEvent(inventory({ value: 'number' }))
+    const left = entry(NEXT_ID, eventSchema, BASE_ID)
+    const right = entry(OTHER_ID, onlyEvent(inventory({ value: 'boolean' })), BASE_ID)
+    expect(validatePersistenceHistory([base, left, right, mergeEntry(eventSchema, [left, right])]).tips.get('event:example/value')?.id)
+      .toBe(MERGE_ID)
+
+    const headerSchema = (version: number): PersistenceSchemaInventory => {
+      const schema = inventory(undefined, version)
+      return { ...schema, roots: schema.roots.filter(root => root.key === 'SessionHeader') }
+    }
+    const old = entry(NEXT_ID, headerSchema(4), BASE_ID, false, 'version-bump')
+    const newer = entry(OTHER_ID, headerSchema(5), BASE_ID, false, 'version-bump')
+    const merge = mergeEntry(headerSchema(5), [old, newer])
+    expect(() => validatePersistenceHistory([base, old, newer, merge])).toThrow('SessionHeader.version changes require')
+    const invalidBump = { ...merge, record: { ...merge.record, changes: merge.record.changes.map(change => ({ ...change, decision: 'version-bump' as const })) } }
+    expect(() => validatePersistenceHistory([base, old, newer, invalidBump])).toThrow("this record's own increasing SessionHeader.version transition")
+  })
+
   it('binds version-bump decisions to the same record header version transition', () => {
     const base = entry(BASE_ID, inventory(), null, true)
     const breaking = inventory({ value: 'number' }, 4)
@@ -657,6 +722,81 @@ describe('persistence history verification', () => {
 })
 
 describe('persistence changes current-tree commands', () => {
+  it('uses a pinned same-name variant and binds both its divergent and shared transitions', () => {
+    const root = fixture()
+    const base = inventory({ value: 'number' }, 4)
+    finalize(root, base)
+    const directory = join(root, 'docs/persistence-changes')
+    const retainedDirectory = join(directory, 'retained')
+    const retainedId = `${NEXT_ID}-retained`
+    const sharedRoot = typeRoot('event:example/shared', { value: 'number' })
+    const left = onlyEvent(inventory({ value: 'number', 'left?': 'number' }, 4))
+    const right = onlyEvent(inventory({ value: 'number', 'right?': 'boolean' }, 4))
+    const branch = (schema: PersistenceSchemaInventory): PersistenceHistoryEntry => {
+      const change = entry(NEXT_ID, schema, FINALIZED_ID)
+      const shared = entry(NEXT_ID, { ...schema, roots: [sharedRoot] }, null)
+      return { ...change, record: { ...change.record, changes: [...change.record.changes, ...shared.record.changes] },
+        snapshot: { ...schema, roots: [...schema.roots, sharedRoot] } }
+    }
+    writeEntry(directory, branch(left))
+    mkdirSync(join(retainedDirectory, retainedId), { recursive: true })
+    const digest = writeEntry(join(retainedDirectory, retainedId), branch(right))
+    const follow = onlyEvent(inventory({ value: 'number', 'right?': 'boolean', 'later?': 'string' }, 4))
+    const extendedShared = typeRoot(sharedRoot.key, { value: 'number', 'later?': 'string' })
+    const successor = entry(OTHER_ID, { ...follow, roots: [...follow.roots, extendedShared] }, NEXT_ID)
+    writeEntry(directory, successor)
+    const after = inventory({ value: 'number', 'left?': 'number', 'right?': 'boolean', 'later?': 'string' }, 4)
+    const merge = mergeEntry(onlyEvent(after), [branch(left), successor])
+    writeEntry(directory, merge)
+    const current = { ...after, roots: [...after.roots, extendedShared] }
+    commitCurrent(root, current)
+    const manifestPath = join(retainedDirectory, 'manifest.json')
+    const manifest = { schemaVersion: 1, records: [{ id: retainedId, originalId: NEXT_ID, source: 'release-v4', digest }],
+      references: [{ record: OTHER_ID, previous: NEXT_ID, target: retainedId }] }
+    const check = (): string => runPersistenceChanges(['--check', '--json'], root, () => current)
+    writeFileSync(manifestPath, JSON.stringify(manifest))
+    const saved = contents(root)
+    expect(jsonResult(check())).toMatchObject({ ok: true, files: [] })
+    expect(contents(root)).toEqual(saved)
+    const history = loadPersistenceHistory(root)
+    expect(history.entries.find(entry => entry.record.id === OTHER_ID)?.record.changes.map(change => change.previous))
+      .toEqual([retainedId, NEXT_ID])
+    expect(loadPersistenceFinalization(root, history)?.acceptedRecords).toEqual(new Set([BASE_ID, FINALIZED_ID]))
+    const wrongParent = { ...successor, snapshot: left }
+    writeEntry(directory, mergeEntry(onlyEvent(after), [branch(left), wrongParent]))
+    expect(check()).toContain('before digest mismatch')
+    writeEntry(directory, merge)
+
+    const extra = join(retainedDirectory, retainedId, 'unlisted.schema.json')
+    writeFileSync(extra, '{}')
+    expect(check()).toContain('unlisted retained history file')
+    rmSync(extra)
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, references: [] }))
+    expect(check()).toContain('ambiguous predecessor')
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, records: [{ ...manifest.records[0], digest: '0'.repeat(64) }] }))
+    expect(check()).toContain('retained record digest mismatch')
+    writeFileSync(manifestPath, JSON.stringify(manifest))
+
+    const next = { ...current, roots: current.roots.map(root => root.key === 'event:example/value'
+      ? typeRoot(root.key, { value: 'number', 'left?': 'number', 'right?': 'boolean', 'later?': 'string', 'next?': 'number' })
+      : root.key === 'SessionHeader' ? typeRoot(root.key, { id: 'string' }, 5) : root) }
+    const nextId = '2026-09-15-after-merge'
+    const recorded = jsonResult(runPersistenceChanges(['--record', nextId, '--prose', proseFile(root), '--json'], root, () => next))
+    expect(recorded.ok).toBe(true)
+    const currentHistory = loadPersistenceHistory(root)
+    expect(currentHistory.entries.find(entry => entry.record.id === nextId)?.record.changes.find(change => change.root === 'event:example/value')?.previous)
+      .toBe(MERGE_ID)
+    const checkpoint = createPersistenceFinalizationCheckpoint(currentHistory, next)
+    expect(checkpoint.acceptedRecords).toHaveProperty(retainedId)
+    writeFileSync(join(directory, 'finalized/v5.json'), JSON.stringify(checkpoint))
+    for (const suffix of ['.md', '.zh.md']) {
+      writeFileSync(join(root, `docs/session-format-status${suffix}`), '```yaml session-format-finalization\nlatestFinalizedVersion: 5\n```\n')
+    }
+    expect(verifyPersistenceChanges(root, next).tips.get('event:example/value')?.id).toBe(nextId)
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, records: [{ ...manifest.records[0], source: 'wrong-release' }] }))
+    expect(() => verifyPersistenceChanges(root, next)).toThrow(`finalized acknowledgement ${retainedId} was removed or changed`)
+  })
+
   it('requires completed record prose, rejects stale generated output, and reports unacknowledged paths', () => {
     const root = fixture()
     const before = inventory()

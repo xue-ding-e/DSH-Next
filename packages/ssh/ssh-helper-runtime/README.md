@@ -27,7 +27,7 @@ Run the SSH helper on a remote machine without installing Node or npm packages. 
 
 ### Build and installation
 
-The workflow links below refer to disabled upstream snapshots. They are reference material, not runnable Next workflows or authorization to publish.
+The workflow links below point to disabled snapshots that document upstream build and release procedures.
 
 This private workspace produces release archives; it is not a profile plugin or an npm CLI. From a checkout with dependencies installed, build the current native platform:
 
@@ -54,7 +54,7 @@ The [artifact verifier](../../../scripts/verify-ssh-helper-artifact.ts) accepts 
 
 The [OpenSSH verifier](../../../scripts/verify-ssh-helper-ssh.ts) accepts a Linux `--archive`. It creates a temporary glibc 2.28 SSH server with no Node installation, mounts only the release and a disposable public key, and exercises the production connection. Its portability lane makes no kernel-confinement claim; the native host lane owns that check. Test identities, host keys, ports and workspaces are private to the run.
 
-Ordinary PR and master CI run source and build-script checks without building SSH executables. For changes to helper startup, native dependencies or packaging, manually run the [native workflow](../../../.github/upstream-workflows/build-exe-for-ssh-helper.yml.disabled) before merging; it accepts selected targets and defaults to all four. `CI master` also exposes the manual `ssh-helper` suite. [Release (SSH helper)](../../../.github/upstream-workflows/publish-ssh-helper.yml.disabled) defaults to `publish=false`: it builds all four targets from the selected ref and validates complete same-commit evidence from clean builds. With `publish=true`, it requires the matching `dsh-v<version>` tag and attaches the tested archives and `SHA256SUMS` to that GitHub release; a missing release is created as a draft. Native validation remains mandatory before publication. Deployment-target inspection alone does not establish execution on the oldest macOS version.
+Upstream PR and master CI run source and build-script checks without building SSH executables. Changes to helper startup, native dependencies, or packaging require native artifact verification. The [upstream native workflow](../../../.github/upstream-workflows/build-exe-for-ssh-helper.yml.disabled) shows the procedure for selected targets or all four. Upstream `CI master` also defines the manual `ssh-helper` suite. [Release (SSH helper)](../../../.github/upstream-workflows/publish-ssh-helper.yml.disabled) builds all four targets from the selected ref and validates complete same-commit evidence from clean builds with its default `publish=false`. With `publish=true`, it requires the matching `dsh-v<version>` tag and attaches the tested archives and `SHA256SUMS` to the corresponding release, creating a draft if needed. Publication requires native validation. Confirm support for the minimum macOS version by running on that version.
 
 -----
 

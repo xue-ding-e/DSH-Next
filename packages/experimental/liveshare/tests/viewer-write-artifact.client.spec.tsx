@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createFixtureFaces } from './viewer-fixture.client.ts'
 import type { FixtureWorld } from './viewer-fixture.client.ts'
-import { expectSessionReferenceDrag, installViewerInputFixture, promptEcho } from './viewer-input-fixture.client.ts'
+import { installViewerInputFixture, promptEcho } from './viewer-input-fixture.client.ts'
 import type { ViewerInputFixture } from './viewer-input-fixture.client.ts'
 import { installViewerRelay } from './viewer-relay.client.ts'
 
@@ -36,6 +36,26 @@ class ResizeObserverStub {
   observe(): void {}
   disconnect(): void {}
   unobserve(): void {}
+}
+
+
+/** Share rows allow copy drags to the right Sidebar and composer. */
+function expectCopyOnlySessionDrags(sessionId: string): void {
+  const rows = [...document.querySelectorAll<HTMLElement>('[role="treeitem"][draggable="true"]')]
+  expect(rows.map(row => row.dataset.rowKey)).toContain(`session:${sessionId}`)
+  for (const row of rows) {
+    const rowKey = row.dataset.rowKey ?? ''
+    expect(rowKey).toMatch(/^session:/u)
+    const id = rowKey.slice('session:'.length)
+    const payload = new Map<string, string>()
+    const dataTransfer = { effectAllowed: '', setData: (type: string, value: string) => { payload.set(type, value) }, setDragImage: () => {} }
+    fireEvent.dragStart(row, { dataTransfer })
+    fireEvent.dragEnd(row, { dataTransfer: { dropEffect: 'none' } })
+    expect(dataTransfer.effectAllowed).toBe('copy')
+    expect([...payload.keys()]).toEqual(['application/x-dsh-session', 'application/x-dsh-session-reference'])
+    expect(payload.get('application/x-dsh-session')).toBe(id)
+    expect(JSON.parse(payload.get('application/x-dsh-session-reference') ?? 'null')).toMatchObject({ sessionId: id })
+  }
 }
 
 describe('Assembled liveshare viewer page on a writable share', () => {
@@ -131,7 +151,7 @@ describe('Assembled liveshare viewer page on a writable share', () => {
     await workspaceMenu.ready
     expect(workspaceMenu.source.getSnapshot()).toEqual([])
     workspaceMenu.dispose()
-    expectSessionReferenceDrag('fx-alpha')
+    expectCopyOnlySessionDrags('fx-alpha')
     // The Session's own verbs stay the owner's — the one this page may use there is the branch the
     // mode grants — so the row's menu is not a second way into the owner's Session management: it
     // opens on the branch verb and carries neither rename nor archive.

@@ -16,7 +16,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-compaction'
 import type { RequestErrorAction } from '@deepseek-ai/dsh-agent'
-import { IMAGE_OFFLOAD_REQUIRED_CODE, LlmError, REQUEST_TOO_LARGE_CODE } from '@deepseek-ai/dsh-llm'
+import { LlmError } from '@deepseek-ai/dsh-llm'
+import { IMAGE_OFFLOAD_REQUIRED_CODE, REQUEST_TOO_LARGE_CODE } from '@deepseek-ai/dsh-llm/error'
 import { offloadOldestImages, retainedImageCount } from './image-offload.ts'
 import { imageOffloadProjection } from './projection.ts'
 

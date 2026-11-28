@@ -103,7 +103,7 @@ pnpm --silent run persistence-changes --update 2026-09-11-poc-optional --prose .
 
 命令刷新机器声明、schema、目录和配对。没有 `--prose` 时，它保留已有说明。根据完整转换重新评估说明，并为任何被标记的同版本更新提供 `--decision same-version`。更新会拒绝初始基线、其他记录所依赖的记录，以及已被定稿检查点锁定的记录。定稿检查点之外，目录不会推断审阅接受状态：保留已接受历史，并创建后继。
 
-集成产生竞争末端记录时，根据剩余历史更新尚未接受的记录，再重新评估最终差异。无关根的确认无需刷新。[机制决策](../../.agents/notes/implemented/process/2026-09-11-persistence-type-history.zh.md)解释为何保留完整快照和逐根前驱。
+集成产生竞争末端记录时，根据剩余历史更新尚未接受的记录，再重新评估最终差异。双方历史均已接受时，保留原机器声明和变更后 schema。用[保留历史清单](../persistence-changes/README.zh.md#history-and-limitations)区分同名版本，并为每个分叉根记录显式合流。逐一审阅从锁定前驱开始的转换，从当前清单生成完整变更后 schema，并运行常规历史检查。[官方与社区历史合流](../persistence-changes/2026-11-30-upstream-community-history-merge.zh.md)。
 
 若已有属性的值类型变化需要评审，先修改说明文件中的兼容性与验证部分，解释实际的新转换及已执行检查。不要为不同变更复用先前必选改可选的说明。然后使用该说明与显式同版本选择更新记录：
 

@@ -45,7 +45,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version: 24.22.1
+          node-version: 24.22.3
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: inputs.artifact != ''
@@ -96,6 +96,8 @@ jobs:
           packages/interaction/session-mailbox/tests
           packages/sandbox/sandbox-policy/tests
           packages/session/session-persistence-jsonl/tests/zstd.spec.ts
+          packages/session/session-persistence-sqlite/tests/migration.spec.ts
+          packages/boot/plugin-manager/tests/archive.spec.ts
           packages/session/working-directory/tests
           packages/client/ui-conversation/tests/input-bar.client.spec.tsx
           packages/client/ui-chat/tests/chat-view.client.spec.tsx
@@ -112,6 +114,7 @@ jobs:
       - name: Verify paired documentation and Next identity
         run: |
           pnpm run test:docs
+          pnpm run verify-persistence-changes
           node --test apps/desktop/tests/desktop-build-identity.test.mjs apps/desktop/tests/next-uninstall-protocol.test.mjs
           node --import tsx/esm --test .github/validation/next-desktop.test.mjs
       - name: Install browser engines for workspace regressions
@@ -136,7 +139,8 @@ jobs:
           packages/boot/app-boot/tests/profile-resolution.spec.ts
           packages/boot/plugin-manager/tests/manager.spec.ts
           packages/boot/plugin-manager/tests/operations.spec.ts
-          -t 'profile Loader|bundled Computer Use|bundled dependency'
+          packages/boot/plugin-manager/tests/operations-process.spec.ts
+          -t 'profile Loader|bundled Computer Use|bundled dependency|named local archive batch'
 
   windows-installer:
     if: github.repository == 'xue-ding-e/DSH-Next'
@@ -153,7 +157,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version: 24.22.1
+          node-version: 24.22.3
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: inputs.artifact != ''

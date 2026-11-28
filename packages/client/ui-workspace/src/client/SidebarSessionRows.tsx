@@ -1,13 +1,13 @@
 /** Conversation shortcuts sharing the global Session actions and native reference drag. */
-import { useMemo, useRef, useState, type DragEvent } from 'react'
+import { useId, useMemo, useRef, useState, type DragEvent } from 'react'
 import clsx from 'clsx'
-import { StateDot, useRowDragPreview } from '@deepseek-ai/dsh-client-ui-primitives'
+import { StateDot, useRowDragPreview } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceBrowserProps } from './contract/slots.ts'
-import { deriveFlat, type ArchivedFilter, type SessionNode } from './tree.ts'
+import { currentRowSessionId, deriveFlat, type ArchivedFilter, type SessionNode } from './tree.ts'
 import { sessionStatuses } from './rows/Rows.tsx'
-import { SESSION_REFERENCE_DRAG_TYPE, writeSessionReference } from './session-drag.ts'
+import { SESSION_REFERENCE_DRAG_TYPE, writeSessionDragData } from './session-drag.ts'
 import css from './SidebarSections.module.css'
 
 /** Native drag metadata for moving a shortcut between sidebar sections. */
@@ -17,7 +17,7 @@ const PREVIEW_PROPERTIES = ['--dsh-sidebar-row-padding', '--dsh-sidebar-label-ga
 /** Data and actions the same-package shortcut rows consume from the browser. */
 export type SidebarSessionProps = Pick<WorkspaceBrowserProps,
   'useSessions' | 'useWorkspaces' | 'useSessionStatus' | 'usePanelInfo' | 'useContextMenu'
-  | 'useContextMenuTarget' | 'renderFactorySlot' | 'renderSlot' | 'open' | 't'>
+  | 'useContextMenuOpener' | 'renderFactorySlot' | 'renderSlot' | 'open' | 't'>
 
 /**
  * Resolve only a current Session from a sidebar drag; external or stale payloads cannot move rows.
@@ -36,7 +36,7 @@ export function sidebarSessionDrop(event: DragEvent<HTMLElement>, list: SessionL
   const payloadId = value.sessionId
   const sessionId = list.ids.find(id => id === payloadId)
   const session = sessionId === undefined ? undefined : list.byId[sessionId]
-  if (session === undefined || session.blank || session.origin === 'subagent') return undefined
+  if (session === undefined || session.blank || session.origin === 'subagent' || session.origin === 'side') return undefined
   return {
     sessionId: session.id,
     source: sidebarPayload !== '' && 'source' in value && typeof value.source === 'string' ? value.source : 'workspace',
@@ -64,7 +64,7 @@ export function SidebarSessionRows({ sessionIds, source, onMove, archivedFilter 
   const pinnedSessionIds = props.useWorkspaces(state => state.pinnedSessionIds)
   const statuses = props.useSessionStatus(state => state)
   const panelActive = props.usePanelInfo(state => state.activePanelId !== null)
-  const current = panelActive ? undefined : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
+  const current = panelActive ? undefined : currentRowSessionId(list)
   const rows = useMemo(() => {
     const byId = new Map(deriveFlat(list, sessionIds,
       { archivedSessionIds, pinnedSessionIds, archivedFilter }, statuses).map(row => [row.id, row]))
@@ -89,7 +89,8 @@ function SidebarSessionRow({ row, current, source, onMove, afterId, ...props }: 
 }) {
   const list = props.useSessions(state => state)
   const { getTriggerProps } = props.useContextMenu()
-  const menuOpen = props.useContextMenuTarget(target => target?.kind === 'session' && target.value.sessionId === row.id)
+  const menuOpener = useId()
+  const menuOpen = props.useContextMenuOpener(opener => opener === menuOpener)
   const [marker, setMarker] = useState<'before' | 'after' | null>(null)
   const rowRef = useRef<HTMLDivElement>(null)
   const preview = useRowDragPreview(css.dragPreview ?? '', PREVIEW_PROPERTIES)
@@ -100,12 +101,12 @@ function SidebarSessionRow({ row, current, source, onMove, afterId, ...props }: 
   return <div ref={rowRef} role="listitem" data-row-key={`${source}-session:${row.id}`}
     className={clsx(css.sessionRow, row.id === current && css.selected, menuOpen && css.menuOpen,
       marker === 'before' && css.dropBefore, marker === 'after' && css.dropAfter)}
-    {...getTriggerProps(target)} draggable={!row.archived}
+    {...getTriggerProps(target, undefined, menuOpener)} draggable={!row.archived}
     onDragStart={(event) => {
       if (row.archived) { event.preventDefault(); return }
       event.stopPropagation()
       event.dataTransfer.effectAllowed = 'copyMove'
-      writeSessionReference(event.dataTransfer, row.id, title)
+      writeSessionDragData(event.dataTransfer, row.id, title)
       event.dataTransfer.setData(SIDEBAR_SESSION_TYPE, JSON.stringify({ sessionId: row.id, source }))
       preview.start(event)
     }}
@@ -140,7 +141,7 @@ function SidebarSessionRow({ row, current, source, onMove, afterId, ...props }: 
     </button>
     <span className={css.sessionActions}>
       {props.renderFactorySlot('contextMenu.button', {
-        target, label: props.t('actions.session.aria', { name: title }), className: css.iconButton,
+        target, label: props.t('actions.session.aria', { name: title }), size: 'row', opener: menuOpener,
       })}
       {props.renderSlot('sidebar.workspaces.session.row.action', { sessionId: row.id, displayTitle: row.title })}
     </span>

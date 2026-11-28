@@ -15,7 +15,6 @@ import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { recallAgent } from './queue-recall-agent.ts'
-import { generationLogPath } from '@deepseek-ai/dsh-session-persistence-jsonl/src/format.ts'
 import { queueRecallProjection } from '../src/queue-recall-projection.ts'
 import type { SessionRequestId } from '../src/types.ts'
 
@@ -75,6 +74,34 @@ async function restore(ctx: Context, id: SessionId, expectedEvents: readonly Ses
   }
 }
 
+it('restores a JSONL replacement at the unsealed tail with its raw conversation range', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-conversation-jsonl-'))
+  const contexts: Context[] = []
+  onTestFinished(async () => {
+    try {
+      for (const ctx of contexts.toReversed()) await ctx.fiber.dispose()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+  const first = await boot(root, contexts)
+  const session = Session.create(SessionId('persisted-conversation-replacement'))
+  const original = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'original' }] })
+  const replacement = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'replacement' }] })
+  const { seq } = session.append('user/message', original, { surfaceOp: 'append' })
+  session.append('user/message', replacement, {
+    surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq },
+    sourceEventSeqs: [seq],
+    conversationOp: { op: 'replace', start: seq, end: seq },
+  })
+  await persist(first, session)
+  await first.fiber.dispose()
+
+  const second = await boot(root, contexts)
+  const restored = await restore(second, session.id, session.snapshotEvents())
+  expect(restored.deriveMessages()).toEqual([replacement])
+})
+
 it('recovers full queue recall identity and file bytes from JSONL in a fresh Loader without inheriting fork authority', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-queue-recall-jsonl-'))
   const contexts: Context[] = []
@@ -111,7 +138,7 @@ it('recovers full queue recall identity and file bytes from JSONL in a fresh Loa
   const fork = agentContext.sessions.fork(session, undefined, SessionId('persistent-recall-fork'))
   await persist(first, session)
   await persist(first, fork)
-  const path = generationLogPath(join(root, 'sessions'), undefined, session.id, 4, 'none')
+  const path = join(root, 'sessions', '_no-cwd', session.id, 'session.v4.jsonl')
   const physicalBefore = await readFile(path)
   expect(physicalBefore.toString('utf8')).toContain('persistent-recall-request')
   await first.fiber.dispose()

@@ -1,8 +1,8 @@
 /** Sent Session references share pointer preferences with the composer and retain local failure feedback. */
 import { useRef, useState } from 'react'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { Button, Modal, ReferenceChip } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
+import { Button, Modal, ReferenceChip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { UserTextNodeProps } from '../contract/slots.ts'
 import type { SessionReferenceNavigation } from '../../reference-navigation-settings.ts'

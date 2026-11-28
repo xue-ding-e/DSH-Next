@@ -1,8 +1,8 @@
 /** General Settings editor for the shared Session-reference pointer gesture. */
 import { useState } from 'react'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { IconChevronDownOutlineRegular, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+import { IconChevronDownOutlineRegular, Menu } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionReferenceNavigation } from '../../reference-navigation-settings.ts'
 import css from './EnterBehaviorRow.module.css'
 import ownCss from './ReferenceNavigationRow.module.css'
@@ -14,7 +14,7 @@ export interface ReferenceNavigationRowInjected {
   setReferenceNavigation(value: Readonly<SessionReferenceNavigation>): Promise<boolean>
 }
 
-type Props = PropsRuntime<'settings.general.item'> & PropsLocale<'conversation'> & InjectFace<ReferenceNavigationRowInjected>
+type Props = PropsRuntime<'settings.general.group.interaction.item'> & PropsLocale<'conversation'> & InjectFace<ReferenceNavigationRowInjected>
 
 /**
  * Edit presets or an exact multi-modifier combination without a separate storage path.

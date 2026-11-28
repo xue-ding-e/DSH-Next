@@ -1,9 +1,9 @@
 /** App-wide error reports for desktop question notifications. */
 import type {
   HostObservable, InjectFace, PropsHooks, PropsLocale, PropsRuntime,
-} from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import { Toast } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /** One localized failure shown by the overlay that outlives the composer and Settings. */
 export interface QuestionNotificationErrorState {

@@ -10,7 +10,7 @@
   ],
   "references": [
     { "path": "../../util/text-search" },
-    { "path": "./tsconfig.client.json" },
+    { "path": "../../util/brand" },
     { "path": "../../api/remote-access/tsconfig.host.json" },
     {
       "path": "../../../vendor/cosmokit"
@@ -57,6 +57,5 @@
     {
       "path": "../../subagent/subagent"
     }
-  ],
-  "exclude": ["src/uri.ts", "src/config.ts", "src/types.ts"]
+  ]
 }

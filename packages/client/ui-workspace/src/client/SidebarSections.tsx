@@ -4,7 +4,7 @@ import clsx from 'clsx'
 import {
   Button, IconChevronDownOutlineRegular, IconEllipsisOutlineRegular, IconNewChatOutlineRegular,
   Input, Menu, Modal, Tooltip, type MenuEntry,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceBrowserProps } from './contract/slots.ts'
 import { deriveSidebarGroups, sidebarOrganizationOf, type SidebarSection } from './sidebar-organization.ts'

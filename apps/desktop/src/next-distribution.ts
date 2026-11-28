@@ -1,6 +1,6 @@
 /** Identity and data ownership for the separately installed Next desktop distribution. */
 
-import { desktopUpdateChannel, type DesktopUpdateChannel } from './update-channel.ts'
+import { nextDesktopUpdateChannel } from './update-channel.ts'
 
 /** Public identifiers owned by this recreated repository, separate from upstream installations. */
 export const NEXT_DESKTOP_IDENTITY = {
@@ -17,7 +17,7 @@ export const NEXT_DESKTOP_IDENTITY = {
 /** Packaged Next updates use the public GitHub Release feed and install through electron-updater. */
 export interface NextDesktopDistribution {
   readonly updateMode: 'auto'
-  readonly channel: DesktopUpdateChannel
+  readonly channel: string
 }
 
 /**
@@ -44,6 +44,6 @@ export function nextDesktopDistribution(manifest: unknown): NextDesktopDistribut
     || !('dshDesktopUpdateChannel' in manifest)) {
     throw new Error('Next desktop: packaged distribution identity is invalid')
   }
-  // desktopUpdateChannel owns the channel rules, including the version-derived case.
-  return { updateMode: 'auto', channel: desktopUpdateChannel(manifest) }
+  return { updateMode: 'auto', channel: nextDesktopUpdateChannel(
+    'version' in manifest ? manifest.version : undefined, manifest.dshDesktopUpdateChannel) }
 }

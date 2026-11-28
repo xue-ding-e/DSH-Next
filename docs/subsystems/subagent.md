@@ -11,6 +11,16 @@ Every backend uses startActivation. Capability flags validate request options; p
 Optional Host-chosen `cwd` selects the child's initial directory; a relative path resolves against the parent's current directory. Omitting it captures that directory at admission. The model-facing delegation tools pass no directory. Local child Sessions retain the parent's original project, and cold resume retains their logged directory state.
 
 ```ts type-equiv
+/** Current concurrency capacity of one subagent tree; observing it reserves no slots. */
+interface SubagentCapacity {
+  /** Occupied slots, including starting, resident, and stopping children; excludes the root. */
+  readonly running: number
+  /** Configured maximum; running may exceed it after the limit is lowered. */
+  readonly limit: number
+}
+```
+
+```ts type-equiv
 /**
  * Start-time options supported by a registered backend. The manager checks
  * every requested option before preparing a local child or starting an external
@@ -104,8 +114,8 @@ interface SubagentStartRequest {
   /**
    * Optional host-Agent provider, model, reasoning-effort, and output-token
    * overrides. Requires {@link SubagentCapabilities.agentOptions}; in-process
-   * providers merge them over the parent Agent's options when they create the
-   * child, while the DSH SDK provider merges them over its instance defaults
+   * providers resolve them against the parent's current model choice and
+   * output-token limit, while the DSH SDK provider merges them over its instance defaults
    * before initializing the separate child runtime.
    */
   readonly agentOptions?: AgentOptions
@@ -136,6 +146,8 @@ interface ResolvedSubagentStartRequest extends SubagentStartRequest {
 ## Local children and activations
 
 Spawn alone supports an independent `agentPreset`; omission and fork inherit the parent's active composition. The [child preset rules](../../packages/subagent/subagent/README.md#restoring-child-composition) define explicit selection, event ordering, and historical restoration.
+
+Local child models use the Agent's `modelSelection` projection. Creation records a complete initial choice after inherited history and before publication; later model changes never rewrite the descriptor. The descriptor records identity fields; historical composition fields remain readable. See the [child model rules](../../packages/subagent/subagent/README.md#child-model-choices).
 
 A local child has a durable Session and at most one live activation. The manager reserves identity and capacity, prepares the child through its backend, and owns input admission, cold resume, and child-first disposal. The activation result settles after resource release and completion notification. Disposal reports cleanup failure separately without replacing a captured result. Structured capture closes input for that activation; a later cold resume does not inherit the output schema.
 
@@ -194,9 +206,11 @@ interface SubagentMemberNames {
 }
 ```
 
-## Messages and interruption
+## Messages, interruption, and model selection
 
 `sendMessage` requires the exact live sender and a target Session id in the same root tree. Root and continuable members can message across branches; admission revalidates the sender and root. Running targets receive Steer; only an absent target cold-resumes, while its creation ancestors may remain offline. External executions reject follow-ups. Local and external executions report final text, structured output, diagnostics, and status to their direct creator only while it is online; caller delivery suppresses those notices. `drainDescendants` awaits whole-tree teardown; an activation receipt’s `dispose()` releases only that execution.
+
+`selectModel` uses the target child’s Session id and user or exact-live-ancestor authority. Selection and image admission share the child lock. An absent child is restored for maintenance under its live root: it takes no capacity slot, publishes no lifecycle events, runs no task, and produces no completion notice. The remote `selectModelByUser` operation checks target Session authorization and leaves user defaults unchanged. The [model-selection rules](../../packages/subagent/subagent/README.md#child-model-choices) define creation, step timing, and compatibility.
 
 ```ts type-equiv
 /** Durable attribution for one model-authored message between Agents. */
@@ -240,7 +254,7 @@ interface SubagentSendMessageOptions {
 
 ```ts type-equiv
 /**
- * Authority under which one interrupt request is admitted. `user` is a trusted
+ * Authority under which a child control operation is admitted. `user` is a trusted
  * host operation; Remote callers need permission on the target Session before
  * invoking it. `ancestor` carries an exact live Agent in the target's creation ancestry.
  */
@@ -249,10 +263,29 @@ type SubagentInterruptAuthority =
   | { readonly kind: 'ancestor'; readonly agent: Agent }
 ```
 
+```ts type-equiv
+/** Complete human-selected model choice for a continuable child. */
+interface SubagentSelectModelRequest {
+  readonly childSessionId: SessionId
+  readonly provider: string
+  readonly model: string
+  /** Omission clears an explicit effort and uses the selected model's default. */
+  readonly reasoningEffort?: string
+}
+```
+
+```ts type-equiv
+/** Choice returned after the child's persistence barrier confirms it. */
+interface SubagentSelectModelReceipt {
+  readonly selected: ModelSelection
+}
+```
+
 ## Durable enumeration
 
 The parent-owned `subagentCatalog` projection lists all local children and parent-delivery external children. Caller-delivery external executions leave membership and result collection to their caller; local workflow children remain discoverable after completion. External entries carry `mode: 'external'` and cannot open a child Session or accept follow-ups. Catalog entries record membership at creation without execution status. `list_agents` exposes the root and reachable continuable descendants with `running` or `inactive` activity; see the [control tool](../../packages/subagent/tool-subagent-control/README.md#list_agents).
 
+<a id="the-terminal-result-subagentresult"></a>
 ## Results and backend handles
 
 SubagentResult is available to program consumers. The activation registry retains the external backend handle until disposal completes. A cleanup failure does not replace a captured execution result: the activation result and parent notice retain it, while dispose rejects and the live subagent/end event reports error. Backend-owned diagnostics must satisfy the safe-detail requirements below.
@@ -418,7 +451,6 @@ type SubagentDescendantListEntry = SubagentListEntry & {
 ```
 
 
-
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 
 <a id="cordis-surface"></a>
@@ -431,7 +463,7 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 
 ### `ctx.subagentModelSelection` — `SubagentModelSelectionConfig`
 
-Host settings owner whose current value authorizes explicit child routes in every Session.
+Host settings owner whose current value authorizes explicit child routes and names the default child route in every Session.
 
 ```ts cordis-catalog
 /**
@@ -442,6 +474,13 @@ Host settings owner whose current value authorizes explicit child routes in ever
  *   or its routes are malformed or repeated. Disabled settings do not read or validate routes.
  */
 allowedRoutes(): AllowedModelRoute[] | undefined
+
+/**
+ * Read the route a child uses when its delegation names none. Each call
+ * samples the live setting, independently of `enabled` and `allowedModels`.
+ * @returns a detached route, or undefined when the setting names none.
+ */
+defaultRoute(): AllowedModelRoute | undefined
 ```
 
 Source: [`packages/subagent/tool-subagent/src/model-selection-settings.ts`](../../packages/subagent/tool-subagent/src/model-selection-settings.ts)
@@ -488,6 +527,13 @@ rootOf(caller: Agent): Agent
  * @returns whether its tree has pending, resident, or closing work.
  */
 hasOwnerActivity(owner: Agent): boolean
+
+/**
+ * Observe the shared concurrency capacity of the caller's subagent tree.
+ * @param caller - exact live root or resident tree member.
+ * @returns occupied slots and the current limit; this observation reserves no capacity.
+ */
+capacityOf(caller: Agent): SubagentCapacity
 
 /**
  * Report the model-facing names of a live tree member and its direct creator.
@@ -557,6 +603,21 @@ async sendMessage( sender: Agent, targetId: SessionId, content: ContentBlock[], 
 interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void
 
 /**
+ * Record a local child's complete model choice for future steps without
+ * adding a message or changing user defaults. Selection and image admission
+ * share the child's operation order; an already prepared step retains its model.
+ * @param childId - durable continuable child Session id.
+ * @param selection - complete choice; omitted effort follows adapter defaults.
+ * @param authority - trusted user operation or exact live creation ancestor.
+ * @param signal - cancellation before selection is recorded.
+ * @returns the recorded choice after its durability barrier completes.
+ * @throws {LlmError} when the LLM runtime rejects the selected route or effort.
+ * @throws {SubagentError} when access or child availability fails;
+ * PERSISTENCE_UNCONFIRMED means the choice may have changed but durability is unknown.
+ */
+async selectModel( childId: SessionId, selection: Readonly<ModelSelection>, authority: SubagentInterruptAuthority, signal: AbortSignal, ): Promise<ModelSelection>
+
+/**
  * Close admission and stop all instances in the selected subagent trees, then await
  * pending startup and cleanup. Ordinary members are ignored. The cutoff lasts
  * until each exact root leaves the registry; unrelated subagent trees remain live.
@@ -617,6 +678,19 @@ listDescendants(rootSessionId: SessionId, signal?: AbortSignal): Promise<Subagen
 @Remote({ name: 'interruptByUser', resources: { session: childSessionId => childSessionId } }) interruptByUser(childSessionId: SessionId): SubagentInterruptReceipt
 
 /**
+ * Select a local child's model under the caller's target-Session permission.
+ * Like Session model selection, it accepts only a model its provider lists in the
+ * current catalog. No message or global default is changed. A successful receipt
+ * confirms the child's persistence barrier; an unconfirmed failure may follow a live change.
+ * @param request - target and complete model choice; omitted effort uses adapter defaults.
+ * @param signal - caller cancellation before selection is recorded.
+ * @returns the recorded choice after confirmed persistence.
+ * @throws {RemoteError} validation, authorization, availability, cancellation,
+ * or subagent/model-selection-unconfirmed when the durable outcome is unknown.
+ */
+@Remote({ name: 'selectModelByUser', resources: { session: request => request.childSessionId } }) async selectModelByUser(request: SubagentSelectModelRequest, signal: AbortSignal): Promise<SubagentSelectModelReceipt>
+
+/**
  * Register a provider under its name. Registration is effect-scoped and HMR
  * safe; removing a provider blocks new starts but does not revoke runs that
  * were already returned to their holders. Providers without either execution
@@ -634,7 +708,7 @@ registerProvider(provider: SubagentProvider): () => void
 getProvider(name: string): SubagentProvider | undefined
 ```
 
-Types: [Agent](core.md) · [ContentBlock](llm-streaming.md) · [MessageId](llm-streaming.md) · [SessionId](core.md)
+Types: [Agent](core.md) · [ContentBlock](llm-streaming.md) · [MessageId](llm-streaming.md) · [ModelSelection](core.md) · [SessionId](core.md)
 
 Source: [`packages/subagent/subagent/src/index.ts`](../../packages/subagent/subagent/src/index.ts)
 

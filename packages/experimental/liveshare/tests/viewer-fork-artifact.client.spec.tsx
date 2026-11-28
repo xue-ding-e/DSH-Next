@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createFixtureFaces } from './viewer-fixture.client.ts'
 import type { FixtureWorld } from './viewer-fixture.client.ts'
-import { expectSessionReferenceDrag, installViewerInputFixture, promptEcho } from './viewer-input-fixture.client.ts'
+import { installViewerInputFixture, promptEcho } from './viewer-input-fixture.client.ts'
 import type { ViewerInputFixture } from './viewer-input-fixture.client.ts'
 import { installViewerRelay } from './viewer-relay.client.ts'
 
@@ -53,6 +53,26 @@ function contextAnswer(mode: { readonly sessionMode: string; readonly sessionMod
       ...mode,
     },
   })
+}
+
+
+/** Share rows allow copy drags to the right Sidebar and composer. */
+function expectCopyOnlySessionDrags(sessionId: string): void {
+  const rows = [...document.querySelectorAll<HTMLElement>('[role="treeitem"][draggable="true"]')]
+  expect(rows.map(row => row.dataset.rowKey)).toContain(`session:${sessionId}`)
+  for (const row of rows) {
+    const rowKey = row.dataset.rowKey ?? ''
+    expect(rowKey).toMatch(/^session:/u)
+    const id = rowKey.slice('session:'.length)
+    const payload = new Map<string, string>()
+    const dataTransfer = { effectAllowed: '', setData: (type: string, value: string) => { payload.set(type, value) }, setDragImage: () => {} }
+    fireEvent.dragStart(row, { dataTransfer })
+    fireEvent.dragEnd(row, { dataTransfer: { dropEffect: 'none' } })
+    expect(dataTransfer.effectAllowed).toBe('copy')
+    expect([...payload.keys()]).toEqual(['application/x-dsh-session', 'application/x-dsh-session-reference'])
+    expect(payload.get('application/x-dsh-session')).toBe(id)
+    expect(JSON.parse(payload.get('application/x-dsh-session-reference') ?? 'null')).toMatchObject({ sessionId: id })
+  }
 }
 
 describe('Assembled liveshare viewer page branching a share', () => {
@@ -101,7 +121,9 @@ describe('Assembled liveshare viewer page branching a share', () => {
     expect(document.body.textContent).toContain('Read only: you can drive this Session, but you read files inside the share’s scope only and modify nothing.')
     // The read-only page offers no way to change the shared Session's own settings.
     expect(screen.queryByRole('button', { name: /^Access mode/u })).toBeNull()
-    expectSessionReferenceDrag('fx-alpha')
+    // Reordering Sessions and Workspaces is the same Host state rename and delete write, so no row on
+    // this page is a reorder handle either.
+    expectCopyOnlySessionDrags('fx-alpha')
     // Before any branch exists, no row on this page is marked as one.
     expect(screen.queryByText('Fork')).toBeNull()
     // The branch action follows the access snapshot the owner's Gateway sent this reader, not the
@@ -129,7 +151,7 @@ describe('Assembled liveshare viewer page branching a share', () => {
     }, { timeout: 15_000 })
     const childRow = document.querySelector<HTMLElement>('[role="treeitem"][aria-selected="true"]')
     if (childRow === null) throw new Error('fork child sidebar row is not selected')
-    const mark = childRow.querySelector<HTMLElement>('[data-slot="sidebar.session.row.leading"] span')
+    const mark = childRow.querySelector<HTMLElement>('[data-slot="sidebar.session.row.leading"] [data-liveshare-fork-marker]')
     if (mark === null) throw new Error('fork child lineage marker is missing')
     // The shipped Tooltip listens for pointer events; a hover dispatched as a mouse event never raises
     // its bubble, so the ceiling statement would stay unread.

@@ -7,6 +7,7 @@
 
 import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
+import hostedGitInfo from 'hosted-git-info'
 
 /**
  * One spec read into its form and the parts an inspection needs. A git spec
@@ -29,6 +30,7 @@ const GIT_SHORTHAND_HOSTS: Readonly<Record<string, string>> = {
 }
 /** A tarball, on disk or over HTTP. */
 const TARBALL_SPEC = /\.(?:tgz|tar\.gz)(?:#.*)?$/i
+const LOCAL_TARBALL_PATH = /\.(?:tgz|tar\.gz)$/i
 /** An npm package name: lowercase URL-safe segments, an optional scope, no leading dot or underscore. */
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/
 const PACKAGE_NAME_MAX_LENGTH = 214
@@ -90,6 +92,30 @@ export function parseInstallSpec(raw: string): ParsedInstallSpec {
   }
   if (range === '') throw invalid(spec, 'a version after @ must not be empty')
   return range === undefined ? { kind: 'registry', spec, name } : { kind: 'registry', spec, name, range }
+}
+
+/**
+ * Resolve a local archive named on the install command line, including pnpm's `name@file:` form.
+ * @param argument One named install argument.
+ * @param cwd The invocation directory used to resolve relative files.
+ * @returns The path to read and the same file as an absolute pnpm argument, or undefined for other specs.
+ */
+export function localArchiveInstall(
+  argument: string, cwd: string,
+): { kind: 'tarball'; path: string; spec: string; alias: string | undefined } | undefined {
+  if (!LOCAL_TARBALL_PATH.test(argument)) return undefined
+  const at = argument.indexOf('@', 1)
+  const alias = at !== -1 && PACKAGE_NAME.test(argument.slice(0, at).toLowerCase()) ? argument.slice(0, at) : undefined
+  const spec = (alias === undefined ? argument : argument.slice(at + 1)).replaceAll('\\', '/')
+  const prefix = spec.startsWith('file:') ? 'file:' : ''
+  if (prefix === '' && !isAbsolute(spec) && !/^(?:\.{1,2}|~)\//.test(spec)) {
+    const registry = alias === undefined ? PACKAGE_NAME.test(spec.toLowerCase()) : /^[a-z0-9_.!~*'()-]+$/i.test(spec)
+    if (registry || /[:#]/.test(spec) || hostedGitInfo.fromUrl(spec) !== undefined) return undefined
+  }
+  const filename = prefix === '' ? spec : spec.slice(prefix.length).replace(/^\/+([a-z]:|~\/)/i, '$1').replace(/^\/{2,}/, '/')
+  const path = filename.startsWith('~/') ? resolve(homedir(), filename.slice(2)) : resolve(cwd, filename)
+  const named = alias === undefined ? '' : `${alias}@`
+  return { kind: 'tarball', path, spec: `${named}${prefix}${path}`, alias }
 }
 
 /** A full SHA-1 commit name, as a fragment parameter of a Git spec. */

@@ -18,11 +18,11 @@
   en: 9f9aa425078311fa
   zh: 141c27ebefca2264
 /desktop-packaging/dsh-next-installer-and-updates:
-  en: ce74e340686c72d4
-  zh: 66d1fe3cddf792f5
+  en: 719cbef70a80a68c
+  zh: 44abeb83a2946a08
 /desktop-packaging/release-versions:
-  en: f5d88c76094549dd
-  zh: 589761ae375530c3
+  en: 68257d70404b7e8a
+  zh: 82c53c5fd59e385f
 /desktop-packaging/configuration-and-local-builds:
   en: e9790f99cc2a1fc1
   zh: 5f45ef700ccf88e0
@@ -48,14 +48,14 @@
   en: b42f103358d0dfd7
   zh: a534164ad9eb00da
 /desktop-packaging/runtime-file-selection-and-installation-checks:
-  en: 883d8affc277b89b
-  zh: e78fe601c28390ba
+  en: 88d2d3c2785c4904
+  zh: d1521bd3940c4772
 /desktop-packaging/desktop-runtime-preparation:
   en: 84be38ab3136fff7
   zh: bb4ed12ee0e1dfa0
 /desktop-packaging/installation-and-release-verification:
-  en: eb35eb973b796643
-  zh: c1c52311632b7296
+  en: 641d23eb85707224
+  zh: 361c3732a0421c74
 /desktop-packaging/dev-note:
   en: 691194744993dfaa
   zh: e5798faf99546ff8

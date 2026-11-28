@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "records": [
+    {
+      "id": "2026-11-05-timeline-priority-notice-upstream",
+      "originalId": "2026-11-05-timeline-priority-notice",
+      "source": "dsh-v0.2.3-alpha.3",
+      "digest": "4a765f9df9b3904ddae118dee629c9654236545d4c5bf8f7faac68bb93f81126"
+    }
+  ],
+  "references": [
+    {
+      "record": "2026-11-09-sdk-prompt-time-zone",
+      "previous": "2026-11-05-timeline-priority-notice",
+      "target": "2026-11-05-timeline-priority-notice-upstream"
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 /** Workspace name, source-folder, and removal dialogs keyed by their captured request. */
 import { useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
-import { Button, IconFolderOpenRegular, IconPlusOutlineRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconFolderOpenRegular, IconPlusOutlineRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { workspaceLabel } from '../tree.ts'
 import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { DirectoryFlowOwnerProps, WorkspaceActionRequest, WorkspaceBrowserProps } from '../contract/slots.ts'

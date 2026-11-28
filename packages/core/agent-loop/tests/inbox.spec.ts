@@ -3,7 +3,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, freezeMessage } from '@deepseek-ai/dsh-llm'
 import SessionStore, { Session, type SessionId } from '@deepseek-ai/dsh-session'
-import type { UserMessage } from '@deepseek-ai/dsh-session'
+import type { SurfaceIntent, UserMessage } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { inboxProjectionDefinition, ReactLoopInbox } from '../src/inbox.ts'
@@ -282,6 +282,39 @@ describe('ReactLoopInbox', () => {
 
     agent.inbox.clear()
     expect(session.snapshotEvents()).toHaveLength(beforeClear + 2)
+  })
+
+  it.each([false, true])('requeues unopened input with its placement and companion messages (replayed = %s)', async (replayed) => {
+    const { ctx, session, inbox } = await inboxAgent('return-inbox-admission')
+    const original = createUserMessage({ content: [{ type: 'text', text: 'original' }], source: { kind: 'user' } })
+    const replacement = createUserMessage({ content: [{ type: 'text', text: 'replacement' }], source: { kind: 'user' } })
+    const companion = createUserMessage({ content: [{ type: 'text', text: 'companion' }], source: { kind: 'user' } })
+    const prior = session.append('user/message', original, { surfaceOp: 'append' }).seq
+    const surfaceIntent: SurfaceIntent<'user/message'> = {
+      surfaceOp: { op: 'replace', startSeq: prior, endSeq: prior },
+      sourceEventSeqs: [prior],
+      conversationOp: { op: 'replace', start: prior, end: prior },
+    }
+    const admission = { messageId: replacement.id, surfaceIntent, followingMessages: [companion] }
+    const expected = [{ message: replacement, surfaceIntent }, { message: companion }]
+    inbox.splice('next-turn', 0, 0, [replacement], [admission])
+    session.append('turn/start', { turn: 1 })
+    expect(inbox.claimWithIntents('next-turn', 1)).toEqual(expected)
+
+    let resumed = inbox
+    if (replayed) {
+      session.append('turn/end', { turn: 1, reason: { kind: 'interrupted' } })
+      const restored = ctx.sessions.create(brandString<SessionId>('restored-admission'), { seed: session.snapshotEvents() })
+      const projection = await ctx.sessionProjections.register(inboxProjectionDefinition)
+      resumed = new ReactLoopInbox(() => projection.stateOf(restored), restored, agentEvents(ctx, stubAgent(restored.id, { ctx, session: restored })))
+      resumed.restoreInterrupted()
+    } else {
+      inbox.returnClaims()
+      expect(session.snapshotEvents().at(-1)).toMatchObject({ type: 'agent/inbox/spliced', data: { admissions: [admission] } })
+      session.append('turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } })
+    }
+    expect(resumed.nextTurn).toEqual([replacement])
+    expect(resumed.claimWithIntents('next-turn', 2)).toEqual(expected)
   })
 })
 

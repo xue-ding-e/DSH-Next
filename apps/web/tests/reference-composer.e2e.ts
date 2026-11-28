@@ -57,6 +57,15 @@ async function settledFileOption(menu: Locator, name: string): Promise<Locator> 
   return option
 }
 
+/** Copy the composer's selection through a page-local clipboard, which parallel browser workers cannot disturb. */
+function copiedText(input: Locator): Promise<string> {
+  return input.evaluate((node) => {
+    const clipboardData = new DataTransfer()
+    node.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }))
+    return clipboardData.getData('text/plain')
+  })
+}
+
 // Clear retained suggestions and insert one complete query so an intermediate
 // prefix cannot satisfy the caller's wait for a ready result row.
 async function replaceReferenceQuery(page: Page, input: Locator, text: string): Promise<void> {
@@ -274,6 +283,42 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
     expect(tripwire.pageErrors).toEqual([])
   })
 
+  it('opens a dragged conversation from the dedicated sidebar target', async () => {
+    const sidebarScaffold = await launchWebScaffold({})
+    onTestFinished(() => sidebarScaffold.close())
+    await seedSession(sidebarScaffold, sourceSessionFixture(), SOURCE_SESSION_ID)
+    await seedSession(sidebarScaffold, targetSessionFixture(), TARGET_SESSION_ID)
+    const isolated = await newEnglishPage(browser)
+    try {
+      await isolated.goto(sidebarScaffold.authenticatedUrl, { waitUntil: 'load' })
+      const group = isolated.getByRole('treeitem', { name: /Ungrouped/ })
+      if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
+      await isolated.locator(`[data-row-key="session:${TARGET_SESSION_ID}"]`).click()
+      await isolated.locator(`[data-main-column] [data-conversation-session="${TARGET_SESSION_ID}"]`).waitFor()
+
+      const source = isolated.locator(`[data-row-key="session:${SOURCE_SESSION_ID}"]`)
+      await source.hover()
+      const from = await source.boundingBox()
+      if (from === null) throw new Error('Sidebar drag source is unavailable')
+      const start = { x: from.x + from.width / 2, y: from.y + from.height / 2 }
+      await isolated.mouse.move(start.x, start.y)
+      await isolated.mouse.down()
+      await isolated.mouse.move(start.x + 10, start.y, { steps: 3 })
+      const target = isolated.locator('[data-session-drop-zone]').getByText('Open in sidebar', { exact: true })
+      await target.waitFor()
+      const to = await target.boundingBox()
+      if (to === null) throw new Error('Sidebar drop target is unavailable')
+      await isolated.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 })
+      await isolated.mouse.up()
+
+      await isolated.locator('[data-rightbar-col]').getByText('Research context for the reference menu.').waitFor()
+      expect(await isolated.locator(`[data-main-column] [data-conversation-session="${TARGET_SESSION_ID}"]`).count()).toBe(1)
+      expect(await isolated.locator('[data-main-column] [data-composer-chip]').count()).toBe(0)
+    } finally {
+      await isolated.context().close()
+    }
+  })
+
   async function verifyFileTreeDrop(page: Page) {
     const row = page.locator(`[data-row-key="session:${TARGET_SESSION_ID}"]`)
     const ungrouped = page.getByRole('treeitem', { name: /Ungrouped/ })
@@ -406,6 +451,9 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
     await expect.poll(() => fileReference.textContent()).toBe('reference.txt')
     await expect.poll(() => fileReference.locator('svg').count()).toBe(1)
     await expect.poll(() => input.textContent()).toBe('reference.txt ')
+    // The serialized pick names the file by absolute path, so the sent text names it after the Session's directory moves.
+    await page.keyboard.press('ControlOrMeta+A')
+    expect(await copiedText(input)).toBe(`@${join(scaffold.workspaceCwd, 'workspace', 'reference.txt')} `)
 
     await writeComposerDraft(page, input, '@reference-source')
     await (await settledSourceOption(menu)).click()
@@ -479,6 +527,23 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
     await page.keyboard.press('Backspace')
     await expect.poll(() => input.locator('[data-composer-chip]').count()).toBe(0)
     await expect.poll(() => input.textContent()).toBe('pr ')
+
+    expect(tripwire.pageErrors).toEqual([])
+    expect(tripwire.warnings).toEqual([])
+  })
+
+  it('keeps a file path typed by hand in typed order', async () => {
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-reference-typed-path'))
+    const input = page.locator('[data-composer-input]').first()
+
+    // No menu pick: every character of the path arrives as its own key press.
+    await writeComposerDraft(page, input, '@folderx/nested/leaf.txt')
+    await expect.poll(() => input.textContent()).toBe('@folderx/nested/leaf.txt')
+    // The caret follows the last character, and the sentence's period stays outside the reference.
+    await page.keyboard.type('. Done')
+    await expect.poll(() => input.textContent()).toBe('@folderx/nested/leaf.txt. Done')
+    await expect.poll(() => input.locator('[data-composer-text-ref]').allTextContents())
+      .toEqual(['@folderx/nested/leaf.txt'])
 
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])
@@ -682,12 +747,7 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
       icons: node.querySelectorAll('svg').length,
     }))
     await page.keyboard.press('ControlOrMeta+A')
-    // A page-local clipboard avoids interference with parallel browser workers.
-    const pickerClipboard = await input.evaluate((node) => {
-      const clipboardData = new DataTransfer()
-      node.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }))
-      return clipboardData.getData('text/plain')
-    })
+    const pickerClipboard = await copiedText(input)
     expect(pickerClipboard).toBe(`@"${file.split(sep).join('/')}" `)
     await writeComposerDraft(page, input, '')
 
@@ -717,11 +777,7 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
     await page.mouse.dblclick(word.x, word.y)
     expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('selected')
     // Copy observes the editor's committed selection, not only the native range.
-    await expect.poll(() => input.evaluate((node) => {
-      const clipboardData = new DataTransfer()
-      node.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }))
-      return clipboardData.getData('text/plain')
-    })).toBe('selected')
+    await expect.poll(() => copiedText(input)).toBe('selected')
 
     await row.click({ button: 'right' })
     const menu = page.getByRole('menu')
@@ -739,11 +795,7 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
       icons: node.querySelectorAll('svg').length,
     }))).toEqual(pickerAppearance)
     await page.keyboard.press('ControlOrMeta+A')
-    const menuClipboard = await input.evaluate((node) => {
-      const clipboardData = new DataTransfer()
-      node.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }))
-      return clipboardData.getData('text/plain')
-    })
+    const menuClipboard = await copiedText(input)
     // The file tree keeps the native Workspace prefix. Compare the complete draft using the same absolute filename.
     expect(menuClipboard.split(sep).join('/')).toBe(`Review selected ${pickerClipboard}, then finish.`)
 

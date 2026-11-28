@@ -7,8 +7,11 @@ import electronUpdater, { type AppUpdater, type ProgressInfo, type UpdateInfo, t
 import { gt, valid } from 'semver'
 import type { DesktopUpdateState } from './ipc.ts'
 import { DesktopUpdateHttpExecutor } from './updates/electron-updater/http-executor.ts'
+import { installDesktopUpdateProvider } from './updates/electron-updater/provider.ts'
 import { DesktopUpdatePreparationError, downloadFailureDetails } from './update-error.ts'
 import type { DesktopUpdateChannel } from './update-channel.ts'
+import { isDesktopUpdateChannel } from './settings-file.ts'
+import type { DesktopUpdateConfigVersion } from './update-settings.ts'
 import { selectUpdateChannel } from './updates/electron-updater/channel.ts'
 import { discardDesktopUpdate } from './updates/electron-updater/discard.ts'
 
@@ -53,9 +56,10 @@ export class DesktopUpdateCoordinator {
    * @param updater - Process-owned Electron updater, replaceable at the network/platform test boundary.
    * @param enabled - Whether this process has a packaged update source.
    * @param currentVersion - Actual installed application version.
-   * @param channel - Installed package channel; omitted test/local callers retain nightly.
-   * @param discard - Clears settled library targets and platform resources before another channel is used.
    * @param downloadResult - Once per completed download attempt, including platform preparation failures.
+   * @param channel - Initial runtime channel; omitted test/local callers retain nightly.
+   * @param discard - Clears settled library targets and platform resources before another channel is used.
+   * @param feedState - Enables the official generic provider and samples metadata for its feed headers.
    */
   constructor(
     private readonly publish: (state: DesktopUpdateState) => DesktopUpdateState,
@@ -64,8 +68,13 @@ export class DesktopUpdateCoordinator {
     private readonly enabled: () => boolean = () => app.isPackaged && existsSync(join(process.resourcesPath, 'app-update.yml')),
     private readonly currentVersion: () => string = () => app.getVersion(),
     private readonly downloadResult?: (success: boolean, reason?: string) => void,
-    private channel: DesktopUpdateChannel = 'nightly',
+    private channel: string = 'nightly',
     private readonly discard: (updater: AppUpdater) => Promise<void> = discardDesktopUpdate,
+    feedState?: () => {
+      readonly configVersion: DesktopUpdateConfigVersion
+      readonly unlocked: boolean
+      readonly bundledDshVersion?: string
+    },
   ) {
     if (updater === autoUpdater) {
       // electron-updater omits this internal transport property from its public declarations.
@@ -75,6 +84,18 @@ export class DesktopUpdateCoordinator {
         Number(process.env.DSH_DESKTOP_UPDATE_HTTP_IDLE_TIMEOUT_MS ?? 60_000),
         (authInfo, callback) => { updater.emit('login', authInfo, callback) },
       )
+      if (feedState !== undefined) installDesktopUpdateProvider(updater, () => {
+        if (!isDesktopUpdateChannel(this.channel)) throw new Error('desktop update: unsupported official channel')
+        const state = feedState()
+        const clientVersion = this.currentVersion()
+        return {
+          configVersion: state.configVersion,
+          channel: this.channel,
+          channelSource: state.unlocked ? 'explicit' : 'default',
+          clientVersion,
+          bundledDshVersion: state.bundledDshVersion ?? clientVersion,
+        }
+      })
     }
     this.updater.autoDownload = false
     this.updater.autoInstallOnAppQuit = false
@@ -91,7 +112,7 @@ export class DesktopUpdateCoordinator {
   get configurationFailure(): 'startup' | 'cleanup' | undefined { return this.configurationError }
 
   /** Selected runtime channel, including while a new feed is being checked. */
-  get selectedChannel(): DesktopUpdateChannel { return this.channel }
+  get selectedChannel(): string { return this.channel }
 
   /** Revision captured by confirmations so channel changes invalidate old user actions. */
   get revision(): number { return this.generation }
@@ -115,7 +136,10 @@ export class DesktopUpdateCoordinator {
    * @param persist - Atomic settings save; rejects before a choice is applied on failure.
    * @returns Whether the selection changed; healthy repeated choices preserve the current operation.
    */
-  switchChannel(channel: DesktopUpdateChannel, persist: () => Promise<void>): Promise<'applied' | 'unchanged'> {
+  switchChannel(
+    channel: DesktopUpdateChannel,
+    persist: () => Promise<void>,
+  ): Promise<'applied' | 'unchanged'> {
     this.assertLive()
     if (this.installOperation !== undefined || this.current.phase === 'installing' || this.release.kind === 'handed-off') {
       return Promise.reject(new Error('desktop update: installation is in progress'))

@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfm } from 'micromark-extension-gfm'
 import type { Root, RootContent } from 'mdast'
-import { extractMarkdownPlainText } from '@deepseek-ai/dsh-client-ui-primitives'
-import { restorePathBackslashes, restoreWindowsPathBackslashes } from '../src/markdown/pathBackslashes.ts'
+import { extractMarkdownPlainText } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { restorePathBackslashes, restoreWindowsPathBackslashes } from '../src/client/markdown/pathBackslashes.ts'
 
 /** Visit every node in the tree, regardless of block or inline position. */
 function walk(node: Root | RootContent, visit: (node: RootContent) => void): void {

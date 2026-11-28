@@ -1,43 +1,49 @@
-// Bounded synthetic NSIS instruction model, not a native installer test.
-import {test} from 'node:test'
+/** Verify the Windows cleanup helper against registry entries with an isolated identity. */
 import assert from 'node:assert/strict'
-import {readFileSync} from 'node:fs'
-const source=readFileSync(new URL('../installer/uninstall.nsh',import.meta.url),'utf8')
-const body=source.split('!macro NextRemoveOwnedProtocol View\n')[1]?.split('!macroend')[0]
-const expected='"C:\\Synthetic\\DSH Next.exe" "%1"'
-function run(command) {
- let value,match=false,deleted=false,view='original',previous
- const key='Software\\Classes\\dsh-next'
- for(const line of body.trim().split('\n').map(s=>s.trim())) {
-  if(line==='SetRegView ${View}') {previous=view;view='selected'}
-  else if(line===`ReadRegStr $0 HKCU "${key}\\shell\\open\\command" ""`) value=command??''
-  else if(line===`StrCpy $1 '$\\"$INSTDIR\\DSH Next.exe$\\" $\\"%1$\\"'`) {}
-  else if(line==='StrCmpS $0 $1 0 +2') match=value===expected
-  else if(line===`DeleteRegKey HKCU "${key}"`) deleted=match
-  else if(line==='SetRegView lastused') view=previous
-  else assert.fail('unmodeled NSIS instruction')
- }
- assert.equal(view,'original');return deleted
-}
-test('owned handler removed; absent, foreign, changed arguments and case preserved',()=>{
- assert(run(expected))
- for(const command of [undefined,'',expected.replace('Synthetic','Another'),expected+' --foreign',expected.toLowerCase(),'"C:\\Synthetic\\DeepSeek Harness.exe" "%1"'])assert.equal(run(command),false)
- assert.equal(run(undefined),false) // Already absent: repeat is a no-op.
-})
-test('cleanup uses fixed HKCU views and only the Next package path',()=>{
- assert(body)
- const fn=source.split('Function un.RemoveOwnedNextProtocol\n')[1].split('FunctionEnd')[0]
- assert.equal((fn.match(/!insertmacro NextRemoveOwnedProtocol 32/g)||[]).length,1)
- assert.equal((fn.match(/!insertmacro NextRemoveOwnedProtocol 64/g)||[]).length,1)
- assert.match(fn,/Push \$0\s+Push \$1[\s\S]*Pop \$1\s+Pop \$0/)
- const clean=source.split('Function un.CleanData\n')[1]
- assert.match(clean,/!if "\$\{APP_PACKAGE_NAME\}" == "dsh-next-desktop"\s+Call un.RemoveOwnedNextProtocol/)
- assert.equal((source.match(/Call un.RemoveOwnedNextProtocol/g)||[]).length,1)
- assert(!body.includes('HKLM'));assert(!body.includes('Software\\Classes\\dsh"'))
-})
+import { execFileSync } from 'node:child_process'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 
-test('absence cannot leak ReadRegStr errors into the caller',()=>{
- const fn=source.split('Function un.RemoveOwnedNextProtocol\n')[1].split('FunctionEnd')[0]
- assert.match(fn,/Push \$2\s+StrCpy \$2 0\s+\$\{If\} \$\{Errors\}\s+StrCpy \$2 1/)
- assert.match(fn,/\$\{If\} \$2 == 1\s+SetErrors\s+\$\{Else\}\s+ClearErrors\s+\$\{EndIf\}\s+Pop \$2/)
-})
+test('Next uninstallation removes the exact owned handler and retains foreign commands in both registry views',
+  { skip: process.platform !== 'win32' }, () => {
+    const script = String.raw`
+$ErrorActionPreference = 'Stop'
+$id = [Guid]::NewGuid().ToString('N')
+$root = "Software\DSHUninstallTests\$id"
+$protocol = "$root\protocol"
+$directory = Join-Path $env:TEMP "DSH Next Test $id"
+$owned = '"' + (Join-Path $directory 'DSH Next.exe') + '" "%1"'
+$report = Join-Path $env:TEMP "dsh-uninstall-$id.txt"
+$views = @('Registry32', 'Registry64') | ForEach-Object { [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', $_) }
+try {
+    foreach ($view in $views) {
+        foreach ($command in @($null, $owned, ($owned + ' --foreign'), $owned.ToLowerInvariant(), $owned.Replace('DSH Next.exe', 'DeepSeek Harness.exe'))) {
+            $view.DeleteSubKeyTree($protocol, $false)
+            if ($null -ne $command) {
+                $key = $view.CreateSubKey($protocol + '\shell\open\command')
+                try { $key.SetValue('', $command) } finally { $key.Dispose() }
+            }
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $env:DSH_NEXT_UNINSTALL_TEST_HELPER -Directory $directory -ExecutableName 'DSH Next.exe' -EnvironmentKey "$root\environment" -OwnerKey "$root\owner" -ProtocolKey $protocol -CommandName 'dsh-next' -ReportPath $report -MutexName "Local\DSHUninstallTests-$id"
+            if ($LASTEXITCODE -ne 0) { throw (Get-Content -LiteralPath $report -Raw) }
+            $key = $view.OpenSubKey($protocol + '\shell\open\command')
+            try { $actual = if ($key) { $key.GetValue('') } } finally { if ($key) { $key.Dispose() } }
+            $expected = if ($command -cne $owned) { $command }
+            if ($actual -cne $expected) { throw 'Protocol registration has an unexpected owner.' }
+        }
+    }
+    'NEXT_UNINSTALL_PROTOCOL_OK'
+} finally {
+    foreach ($view in $views) {
+        $view.DeleteSubKeyTree($root, $false)
+        $view.Dispose()
+    }
+    if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
+}
+`
+    const helper = fileURLToPath(new URL('../scripts/uninstall-registration.ps1', import.meta.url))
+    const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      env: { ...process.env, DSH_NEXT_UNINSTALL_TEST_HELPER: helper },
+      encoding: 'utf8', windowsHide: true, timeout: 30_000,
+    })
+    assert.equal(output.trim(), 'NEXT_UNINSTALL_PROTOCOL_OK')
+  })

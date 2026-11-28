@@ -1,5 +1,5 @@
 /** Explicit queue-only send and inbox UI; session references are never interpreted as instructions. */
-import { Button, IconChevronDownOutlineRegular, Menu, Modal, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconChevronDownOutlineRegular, Menu, Modal, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -36,7 +36,7 @@ export function MailboxDialog({ sessionId, targets, remote, close, drafts, t = e
   const availableTargets = targets.filter(item => item.id !== sessionId)
   const selectedTarget = availableTargets.find(item => item.id === target)
   const request = useRef({ id: saved?.requestId ?? randomUUID(), target, text })
-  const active = useRef<AbortController>()
+  const active = useRef<AbortController | undefined>(undefined)
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true

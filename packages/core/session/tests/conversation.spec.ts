@@ -5,7 +5,7 @@ import {
   isConversationReplacementEvent,
   isConversationSeqVisible,
   validateConversationEvent,
-} from '@deepseek-ai/dsh-session'
+} from '../src/conversation.ts'
 import { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 
 function event(overrides: Record<string, unknown> = {}): SessionEvent {

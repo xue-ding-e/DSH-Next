@@ -43,13 +43,15 @@ description: "在本地或 Windows／macOS Actions 中生成 Desktop 安装包�
 
 在已安装锁定依赖及本文所述安装工具链的原生 Windows x64 构建主机上，使用 `pnpm --dir apps/desktop run package:next:win:x64 -- --build-version <approved-version>`。`--next` 必须配合 `--unsigned`，不继承签名凭据及上游更新服务。`--build-version auto` 只扫描本地 Next 产物，不能在干净 runner 上预留全局唯一发布版本；发布前须确认所选版本尚未使用。打包保留 `--publish never`，不创建 release、tag 或更新清单。
 
-Next 安装包通过 `electron-updater` 使用 `xue-ding-e/DSH-Next` 的公开 GitHub Releases feed。封装的 Next 元数据独立于上游配置标识该仓库及其 ID。release tag 使用单个 `v` 前缀（`v<version>`）；provider 会跳过 `semver.valid` 拒绝的 tag。已安装的预发布通道筛选匹配的 tag，例如 `rc`，并比较完整安装版本，禁止降级。Windows 发布工作流提供 `dsh-next-<version>-win-x64-unsigned.exe`、校验和、通道 feed（`rc` 版本使用 `rc.yml`）及内容相同的 `latest.yml` 回退。本机构建及 provider 回归不代表已安装应用的下载、替换或重启验收通过；须在发布主机上执行[已安装更新流程](../tests/installed-update/README.zh.md)。
+Next 安装包通过 `electron-updater` 检查 `xue-ding-e/DSH-Next` 的公开 GitHub Releases。渠道取封装版本的首个预发布标识符，稳定版本取 `latest`。更新 provider 比较完整的 SemVer 版本，禁止降级。Windows 发布流程在 `v<version>` 下发布未签名安装包、校验和、版本渠道清单及内容相同的 `latest.yml` 回退。Next 使用安装包指定的渠道，提供常规更新控件。见[已安装更新流程](../tests/README.zh.md#verification-installed)。
+
+已安装的 RC 可通过**检查更新**发现 0.2.3 alpha。alpha release 发布后，工作流会发布一个 `rc.next-alpha` 预发布标签并附带 `rc.yml`。该清单提供 alpha 版本与校验和，并指向 alpha release 中的同一安装包。更新后的应用会检查 alpha 渠道。
 
 `electron-builder` 只为拥有更新器的打包目标写入 `app-update.yml`，因此 `--dir` 构建装出的应用会报告自己没有打包更新源并拒绝所有检查。Next 因此在 `afterPack` 中为每个目标（包括后续用于封安装包的目录构建）把 GitHub feed 封入 `resources`，使本机构建与发布产物走同一条自动更新路径。该钩子校验既有文件而非重写，因此不会与本次运行发布的 feed 产生分歧。
 
-[Next Windows 发布工作流](../../../.github/workflows/next-release.yml) 在推送到 `main` 时运行，也可从 `main` 手动触发并传入完整的 `source_sha`。省略时使用事件提交。工作流只构建当前分支尖端，并在发布前再次检查。检出、发布说明与标签都指向这个提交。该提交已有公开发布时跳过构建。已有草稿时，重试沿用草稿版本。新草稿版本由产品版本、UTC 日期和 Actions 运行编号组成。安装包、校验和与更新清单上传齐全后，预发布版本才会公开。
+Next Windows 发布流程在推送到 `main` 时运行，也可从 `main` 手动触发并传入完整的 `source_sha`。省略时使用事件提交。工作流只构建当前分支尖端，并在发布前再次检查。检出、发布说明与标签都指向这个提交。新草稿版本由产品版本、UTC 日期和 Actions 运行编号组成。安装包、校验和与更新清单上传齐全后，预发布版本才会公开。重试会沿用草稿版本，或继续为已公开的同一 alpha 发布 RC 清单。两者均公开后，重复运行会跳过构建。见 [Next Windows 发布工作流](../../../.github/workflows/next-release.yml)。
 
-Next 默认使用 `~/.dsh-next`，也可通过绝对路径 `DSH_NEXT_HOME` 指定目录。它拒绝与官方默认 home、继承的自定义 `DSH_HOME` 或应用安装目录发生规范路径重叠，包括已有软链接或 junction 祖先。同身份重装保留数据；Next 卸载只移除应用文件，明确保留 profile、偏好设置和缓存。
+Next 默认使用 `~/.dsh-next`，也可通过绝对路径 `DSH_NEXT_HOME` 指定目录。它拒绝与官方默认 home、继承的自定义 `DSH_HOME` 或应用安装目录发生规范路径重叠，包括已有软链接或 junction 祖先。同一身份重装保留数据。Next 卸载会移除应用文件及其拥有的命令注册和协议处理程序，并保留 profile、偏好和缓存。
 
 默认 Next home 不存在时，Desktop 或 Next CLI 会一次性复制已解析的上游 home，保留源目录，并排除 `cache` 和 `dsh-runtimes`。已有 Next home 不会合并或覆盖；显式指定 `DSH_NEXT_HOME` 时跳过自动转移。转移诊断写入 stderr，CLI stdout 继续承载命令输出。保留独立离线备份，验证会话和设置后再依赖副本。若数据格式被拒绝，保留源目录与 Next 副本，不要强制降级。profile 备份可能含有凭据，不得随构建产物上传。
 
@@ -84,9 +86,7 @@ pnpm --dir apps/desktop run package:win:x64 --build-version 0.1.6-alpha.1.202609
 
 production 发布使用产品版本本身，不传 `--build-version`。其上传成功后会把打包所用 commit 打成 `desktop-v<版本>` 标签；来自有改动工作区的构建不打标签，打标签失败也只打印手工命令，不会让已完成的上传变成失败。test 与本地构建有意不留标签，而所有产物的清单都记录 `dshBuildCommit` 与 `dshBuildDirty`，直接分发的构建同样可溯源。
 
-安装包独立于版本和发布环境内置 `DSH_DESKTOP_UPDATE_CHANNEL`（默认 `nightly`，也可选择 `stable`）。该值提供默认渠道；[桌面设置](../README.zh.md#local-desktop-settings)中保存的选择优先，包括安装另一个包之后。操作人员独立于版本后缀选择渠道；两个渠道均接受正式版本和预发布版本。稳定产品可生成 `-test.<date>.<sequence>` 构建，但该版本低于稳定基准，不能升级已安装的更高版本。保持自动降级关闭；稳定修复版需要提升产品版本。CI 版本选择与发布见 [CI 发布](../publishing/ci/README.zh.md#package-and-publish)。
-
-Next 安装包使用 `xue-ding-e/DSH-Next` 的 GitHub Releases feed。通道取封装版本的首个预发布字段（`0.2.2-rc.1.<date>.<run>` 对应 `rc`），稳定版本取 `latest`，以匹配 GitHub provider 的版本筛选。Next 保留安装包指定的通道，忽略官方 `updates.channel` 偏好，并且不在 preload 中提供可选的通道选择桥；常规更新状态与操作仍可使用。每个 release 发布匹配的通道文件（`rc.yml`）及 `latest.yml` 回退。Next 不会切换到官方下载服务；更换通道需要安装目标通道的包。自动降级保持关闭。
+官方安装包内置 `DSH_DESKTOP_UPDATE_CHANNEL`（默认 `stable`，也可选择 `nightly`）作为渠道标记。客户端在[桌面设置](../README.zh.md#local-desktop-settings)解锁前检查 `stable`。发布工作流独立于该标记和版本后缀选择目标渠道。两个渠道都接受正式版和预发布版。从稳定版本派生的 `-test.<date>.<sequence>` 构建低于其稳定基准，稳定修复版需要提升产品版本。见 [CI 版本选择与发布](../publishing/ci/README.zh.md#package-and-publish)。
 
 <a id="configuration-and-local-builds"></a>
 
@@ -277,7 +277,9 @@ Desktop 在本地打包工作区包，并通过目标捆绑的 Node 和 pnpm 安
 
 [Electron 外壳文件清单](../scripts/electron-builder-config.mjs)从单独收集的 `resources/app.asar/node_modules` 依赖中排除已识别的 JavaScript/CSS/TypeScript source map 和 TypeScript 构建缓存。这些排除规则保留运行时代码、原生模块、WASM、数据文件（包括普通 `.map` 资源）、许可证和 notices；[外壳归档测试](../tests/shell-file-selection.spec.ts)检查保留文件的字节和排除项。
 
-[Office 转换提供方](../../../packages/document/office-kit/README.zh.md)是 web-app 挂载的 Host 服务，因此所有加载 web-app 的应用（包括 `dsh web` 和 Desktop）都提供它以及 [Office 工具](../../../packages/document/tool-office/README.zh.md)。该提供方[自行解析 Kit 的引擎](../../../packages/document/office-kit/README.zh.md#understand-the-implementation)，包括把原生引擎清单映射到解包后的实体目录。Desktop 打包只负责携带和解包引擎：携带目标声明的原生引擎；kit 未声明匹配的原生目标时携带 WASM；目标引擎缺失时，准备阶段在打包前拒绝。完整的 Office 依赖（包括 JavaScript 库以及所选引擎的可执行文件、数据、许可证和声明）解包到 `resources/app.asar.unpacked/dsh/node_modules/` 下。Desktop 壳在 [main.ts](../src/main.ts) 中把主运行时位置传给 Host，由 Host 设为 `DSH_PRIMARY_RUNTIME`；两者都不传 Kit 位置。所有加载 web-app 的应用都提供 Office 技能，Desktop 从 `resources/app.asar` 内的技能包读取它们；只有 Desktop 挂载内置 Python 环境（`workspace-dependencies`）。在 macOS 上，原生 helper 获得 [LibreOffice UNO 桥](https://github.com/LibreOffice/core/blob/master/sysui/desktop/macosx/hardened_runtime.xcent.in)所需的 JIT 权限。`@deepseek-ai/dsh-cua-macos/native/bin` 下的 Computer Use helper 应用也整体解包到 `resources/app.asar.unpacked/dsh/node_modules/` 下，提供方打开该副本。
+[Office 转换提供方](../../../packages/document/office-kit/README.zh.md)是 web-app 挂载的 Host 服务，因此所有加载 web-app 的应用（包括 `dsh web` 和 Desktop）都提供它以及 [Office 工具](../../../packages/document/tool-document/README.zh.md)。该提供方[自行解析 Kit 的引擎](../../../packages/document/office-kit/README.zh.md#understand-the-implementation)，包括把原生引擎清单映射到解包后的实体目录。Desktop 打包只负责携带和解包引擎：携带目标声明的原生引擎；目标引擎未声明或缺失时，准备阶段在打包前拒绝。完整的 Office 依赖（包括 JavaScript 库以及所选引擎的可执行文件、数据、许可证和声明）解包到 `resources/app.asar.unpacked/dsh/node_modules/` 下。Desktop 壳在 [main.ts](../src/main.ts) 中把主运行时位置传给 Host，由 Host 设为 `DSH_PRIMARY_RUNTIME`；两者都不传 Kit 位置。所有加载 web-app 的应用都提供 Office 技能，Desktop 从 `resources/app.asar` 内的技能包读取它们；只有 Desktop 挂载内置 Python 环境（`workspace-dependencies`）。在 macOS 上，原生 helper 获得 [LibreOffice UNO 桥](https://github.com/LibreOffice/core/blob/master/sysui/desktop/macosx/hardened_runtime.xcent.in)所需的 JIT 权限。`@deepseek-ai/dsh-cua-macos/native/bin` 下的 Computer Use helper 应用也整体解包到 `resources/app.asar.unpacked/dsh/node_modules/` 下，提供方打开该副本。
+
+Desktop 在 macOS 和 Windows 上将 `frame-forwarding.node` 及其构建记录随共享纹理模块一同打包。帧转发插件按需加载预装接收器，通过 Plugin Manager 安装时也无需原生构建。
 
 打包应用运行编译后的 JavaScript 和预生成的 Typert 元数据，不编译 TypeScript 插件。源码级调试导航和编辑器声明仍可从开发包中获取。[复制规则测试](../tests/runtime-file-policy.spec.ts)覆盖排除项和保留资源；[产物 smoke](../tests/fixtures/runtime-payload-smoke.mjs) 在 Host smoke 和最终清单验证之前，使用 Electron RunAsNode 执行。产物 smoke 解析搜索工具使用的 ripgrep 可执行文件，并验证文本搜索和文件枚举。Windows 签名构建在依赖签名后运行这些检查；其他构建在 `prepare:dsh` 中运行。[Host smoke](../scripts/smoke-runtime.ts) 使用捆绑的 Python 创建 DOCX、XLSX 和 PPTX 输入，并通过真实 Office 提供方逐一执行：PDF 转换、PNG 渲染、转换为对应的 OpenDocument 格式，以及针对 XLSX 的重算，检查每个输出的签名。每个组装后的应用（包括目录包和未签名构建）都会针对 ASAR 重复产物和 Host 检查。归档完整性检查将归档内完整描述符与准备结果比对，并核对归档和解包目录中的文件内容与清单、归档内文件记录的执行标志，以及解包文件的物理权限。转换失败会在写入发布记录前终止打包；macOS DMG/ZIP 构建在公证前执行这些检查。
 
@@ -287,7 +289,7 @@ Windows 发布验收还需在 Desktop 构建后手动运行[目录和替换检�
 pwsh -NoProfile -File apps/desktop/scripts/smoke-windows.ps1 -Makensis $Makensis -SevenZip $SevenZip -PluginDir $PluginDir -FrameLibrary apps/desktop/.desktop-build/targets/win-x64/installer-ui/window-frame.dll
 ```
 
-Windows 安装器在启动时和选定目标目录后检查应用是否正在运行，通过检查后才将新版本解压到安装目录旁边。通过同卷目录改名替换前，安装器会再次检查。运行中的应用会阻止安装；更新启动允许等待应用退出，最长十秒。同路径升级在替换成功前保留旧目录；解压失败时旧版不变，替换失败时尝试恢复旧目录。安装器在启动前清理旧版备份。强制结束安装器或断电可能留下 `.new-*` 或 `.old-*` 目录；不同安装位置或安装范围迁移仍使用 electron-builder 的旧卸载器流程。
+Windows 安装器在启动时和选定目标目录后检查应用是否正在运行，通过检查后才将新版本解压到安装目录旁边。通过同卷目录改名替换前，安装器会再次检查。运行中的应用会阻止安装；更新启动允许等待应用退出，最长十秒。同路径升级在替换成功前保留旧目录；解压失败时旧版不变，替换失败时尝试恢复旧目录。安装器在启动前清理旧版备份。强制结束安装器或断电可能留下 `.new-*` 或 `.old-*` 目录；不同安装位置或安装范围迁移仍使用 electron-builder 的旧卸载器流程，文件移动与失败恢复均使用扩展路径。
 
 只要应用目录仍有文件，Windows 卸载程序就会重试删除。Windows 确认应用目录已移除后，卸载程序按发行版规则处理数据并移除注册信息。删除持续受阻时，卸载程序以退出码 2 停止，并保留注册信息。如果部分删除移除了已注册的卸载程序，它会尝试恢复一份副本，以便关闭占用文件的进程后重试。
 
@@ -327,7 +329,7 @@ macOS 签名打包在组装 App 时、代码签名前写入 `Contents/Resources/
 
 Windows 以不带版本后缀的产品名称显示已安装应用，版本保留在单独的版本字段中。Desktop 的 `package.json` 中的 `author.name` 提供安装包发布者和可执行文件公司名称，与签名证书相互独立。Windows 和 macOS 的版权文本仍使用产品名称。重新构建的安装包在安装或升级时写入新元数据；既有安装在此之前保留原值。
 
-一起保留生成的安装包、版本和打包记录。安装前检查签名与运行时验证结果，再按[已安装更新验收流程](../tests/installed-update/README.zh.md)记录安装后启动及升级证据。[Desktop 测试记录](../tests/README.zh.md)维护验证限制；工作流成功本身不代表 production preset、新工作站或已安装升级验收通过。
+一起保留生成的安装包、版本和打包记录，并在安装前检查签名与运行时验证结果。[Desktop 测试记录](../tests/README.zh.md)维护验证限制；工作流成功本身不代表 production preset、新工作站或已安装升级验收通过。
 
 ## 开发备注
 

@@ -1,6 +1,5 @@
 /** Channel policy applied after electron-updater's channel setter. */
 import type { AppUpdater } from 'electron-updater'
-import type { DesktopUpdateChannel } from '../../update-channel.ts'
 
 /**
  * Select an operator-managed or GitHub version channel while preventing downgrades.
@@ -8,7 +7,7 @@ import type { DesktopUpdateChannel } from '../../update-channel.ts'
  * @param updater - Updater whose prior operations have settled.
  * @param channel - Selected distribution channel.
  */
-export function selectUpdateChannel(updater: AppUpdater, channel: DesktopUpdateChannel): void {
+export function selectUpdateChannel(updater: AppUpdater, channel: string): void {
   updater.channel = channel
   // The library channel setter enables downgrades.
   updater.allowDowngrade = false

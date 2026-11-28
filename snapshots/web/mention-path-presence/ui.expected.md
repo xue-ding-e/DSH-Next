@@ -1,7 +1,9 @@
 - banner:
   - navigation "Session hierarchy": "@ceshi @随便写点文字 @LICENSE @doc"
+  - button "Session mailbox"
   - text: Standard mode
   - button "Session panel"
+  - button "Manage directories"
   - button "More actions"
   - tablist:
     - tab "Chat" [selected]
@@ -11,6 +13,7 @@
 - button "LICENSE"
 - text: docs mail@host {{clock}}
 - button "Copy"
+- button "Edit and resend"
 - status: Completed
 - button "Completed in {{duration}}"
 - paragraph: Reference display checked.

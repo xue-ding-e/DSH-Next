@@ -1,7 +1,10 @@
 /** Reading install specs and classifying pnpm failures: pure, table-driven. */
 
+import { homedir } from 'node:os'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { classifyInstallFailure, InvalidInstallSpecError, parseInstallSpec, pinnedGitOrigin } from '@deepseek-ai/dsh-plugin-manager'
+import { localArchiveInstall } from '../src/install-spec.ts'
 
 describe('parseInstallSpec', () => {
   it('reads registry names with an optional range, scoped or not', () => {
@@ -52,6 +55,18 @@ describe('parseInstallSpec', () => {
     expect(refusal('has space')).toBe('not a package name the registry accepts')
     expect(refusal('a'.repeat(215))).toBe('not a package name the registry accepts')
     expect(refusal('pkg@')).toBe('a version after @ must not be empty')
+  })
+})
+
+it('resolves a named file archive relative to the invocation directory or home', () => {
+  const cwd = resolve('invocation')
+  const local = resolve(cwd, 'packs', 'plugin.tar.gz')
+  expect(localArchiveInstall('example@file:packs/plugin.tar.gz', cwd)).toEqual({
+    kind: 'tarball', path: local, spec: `example@file:${local}`, alias: 'example',
+  })
+  const homeArchive = resolve(homedir(), 'packs', 'plugin.tgz')
+  expect(localArchiveInstall('file:~/packs/plugin.tgz', cwd)).toEqual({
+    kind: 'tarball', path: homeArchive, spec: `file:${homeArchive}`, alias: undefined,
   })
 })
 

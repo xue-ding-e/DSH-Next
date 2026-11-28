@@ -1,7 +1,7 @@
 /** Directory selection and explicit owner confirmation; all behavior is injected. */
 import { useEffect, useRef, useState } from 'react'
-import { Button, IconFolderCloseRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { HostObservable, PropsHooks, PropsLocale, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { Button, IconFolderCloseRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { HostObservable, PropsHooks, PropsLocale, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { WorkspaceId, WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RootApprovalPreview, SessionRootRequest } from '@deepseek-ai/dsh-sandbox-policy/types'
@@ -13,7 +13,7 @@ import type {} from './directories.ts'
 import type { DirectoryKey } from './directories-locales.ts'
 import css from './SessionDirectories.module.css'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
     /**
      * Register the active directory picker for the Session directory editor.

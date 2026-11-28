@@ -35,6 +35,44 @@ describe('V4 framing and restoration', () => {
     expect(restoreReleasedV4Artifact(artifact, types)).toBe(artifact)
   })
 
+  it('round trips the V4 side origin without admitting it to the released V2 codec', () => {
+    const side = { ...header, origin: 'side' as const }
+    const physical = releasedV4SessionFormatCodec.encodeHeader(side, 0)
+    expect(physical).toEqual({ type: 'session', ...side })
+    expect(releasedV4SessionFormatCodec.decodeHeader(physical)).toEqual(side)
+    expect(releasedV4SessionFormatCodec.createDecoder(physical, 'strict').header).toEqual(side)
+    expect(sessionFormatCatalog.readHeader(physical)).toMatchObject({ status: 'current', header: side })
+    expect(() => releasedV2SessionFormatCodec.decodeHeader({ ...physical, version: 2 })).toThrow('origin must be "subagent"')
+  })
+
+  it('refuses malformed replacement metadata before the recoverable tail is decoded', () => {
+    const physical = releasedV4SessionFormatCodec.encodeHeader(header, 0)
+    const output = new SessionFormatEventCollector()
+    const replacement = { type: 'user/message', seq: 2, time: 3, data: { role: 'user' },
+      surfaceOp: { op: 'replace', startSeq: 0, endSeq: 1 }, conversationOp: { op: 'replace', start: 0, end: 1 } }
+    for (const row of [
+      { ...replacement, type: 'turn/start' },
+      { ...replacement, surfaceOp: 'append' },
+      { ...replacement, surfaceOp: { op: 'append' } },
+      { ...replacement, conversationOp: null },
+      { ...replacement, conversationOp: { op: 'append', start: 0, end: 1 } },
+      { ...replacement, conversationOp: { ...replacement.conversationOp, extra: true } },
+      { ...replacement, conversationOp: { ...replacement.conversationOp, start: '0' } },
+      { ...replacement, conversationOp: { ...replacement.conversationOp, start: 0.5 } },
+      { ...replacement, conversationOp: { ...replacement.conversationOp, start: -1 } },
+      { ...replacement, conversationOp: { ...replacement.conversationOp, end: '1' } },
+      { ...replacement, conversationOp: { ...replacement.conversationOp, end: 0.5 } },
+      { ...replacement, conversationOp: { ...replacement.conversationOp, end: -1 } },
+      { ...replacement, seq: '2' },
+      { ...replacement, seq: 2.5 },
+      { ...replacement, seq: 1 },
+    ]) {
+      const decoder = releasedV4SessionFormatCodec.createDecoder(physical, 'recoverable')
+      expect(() => { decoder.decodeRow(row, output) }).toThrow(/format v4 conversationOp/)
+    }
+    expect(output.values).toEqual([])
+  })
+
   it('rejects mismatched versions and malformed logical and physical metadata', () => {
     expect(() => { assertReleasedV4Header({ ...header, version: 3 }) }).toThrow('v4 header')
     expect(() => { assertReleasedV4Header({ ...header, createdAt: -1 }) }).toThrow('createdAt')
@@ -54,7 +92,7 @@ describe('V4 framing and restoration', () => {
       [{ ...header, cwd: 7 }, 'cwd must be absolute'],
       [{ ...header, parentSession: 7 }, 'parentSession must be a string'],
       [{ ...header, agentPreset: 7 }, 'agentPreset must be a string'],
-      [{ ...header, origin: 'parent' }, 'origin must be "subagent"'],
+      [{ ...header, origin: 'parent' }, 'origin must be "subagent" or "side"'],
     ] as const
     for (const [value, message] of malformed) {
       expect(() => { assertReleasedV4Header(value) }).toThrow(message)

@@ -2,7 +2,6 @@
 import { gt, prerelease, valid } from 'semver'
 import type { DesktopUpdateState } from './ipc.ts'
 import { NEXT_DESKTOP_IDENTITY } from './next-distribution.ts'
-import type { DesktopUpdateChannel } from './update-channel.ts'
 
 /** Missing releases and missing target installers differ from network or access failures. */
 export type NextManualUpdateResult =
@@ -33,7 +32,7 @@ function record(value: unknown): value is Record<string, unknown> {
  * @param arch Native package architecture.
  * @returns A validated public release page, current, or unavailable; no installer is executed.
  */
-export function selectNextManualRelease(releases: unknown, channel: DesktopUpdateChannel, currentVersion: string,
+export function selectNextManualRelease(releases: unknown, channel: string, currentVersion: string,
   platform: string, arch: string): NextManualUpdateResult {
   if (!Array.isArray(releases) || valid(currentVersion) !== currentVersion) return { kind: 'error', reason: 'response' }
   if (!(platform === 'win32' && arch === 'x64') && !(platform === 'darwin' && ['x64', 'arm64'].includes(arch))) {
@@ -73,7 +72,7 @@ export function selectNextManualRelease(releases: unknown, channel: DesktopUpdat
  * @param request HTTP transport; defaults to anonymous fetch and is replaceable in tests.
  * @returns A structured result without raw response diagnostics or private request data.
  */
-export async function checkNextManualRelease(channel: DesktopUpdateChannel, currentVersion: string,
+export async function checkNextManualRelease(channel: string, currentVersion: string,
   platform: string, arch: string, request: typeof fetch = fetch): Promise<NextManualUpdateResult> {
   const json = async (response: Response): Promise<{ value: unknown } | undefined> => {
     const text = await response.text()

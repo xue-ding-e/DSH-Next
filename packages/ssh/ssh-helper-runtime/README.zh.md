@@ -27,7 +27,7 @@ kind: "package-library"
 
 ### 构建与安装
 
-下文工作流链接指向已禁用的上游快照。这些快照仅供参考，并非可运行的 Next 工作流，也不构成发布授权。
+下文工作流链接指向禁用的快照，记录上游构建与发布流程。
 
 这个私有工作区生成发行压缩包，不是配置插件或 npm CLI。在已安装依赖的源码目录中构建当前原生平台：
 
@@ -54,7 +54,7 @@ pnpm exec tsx scripts/build-exe-for-ssh-helper.ts
 
 [OpenSSH 验证器](../../../scripts/verify-ssh-helper-ssh.ts) 接受 Linux `--archive`。它创建未安装 Node 的临时 glibc 2.28 SSH 服务器，仅挂载发行包和一次性公钥，并验证生产连接。这个可移植性测试不声明内核隔离能力，该检查由原生主机测试负责。测试身份、主机密钥、端口和工作区均由本次运行独占。
 
-普通 PR 和 master CI 运行源码及构建脚本检查，不构建 SSH 可执行文件。修改 helper 启动、原生依赖或打包逻辑时，应在合并前手动运行[原生工作流](../../../.github/upstream-workflows/build-exe-for-ssh-helper.yml.disabled)；它支持指定目标，默认构建全部四个平台。`CI master` 也提供手动 `ssh-helper` 测试入口。[Release (SSH helper)](../../../.github/upstream-workflows/publish-ssh-helper.yml.disabled) 默认为 `publish=false`：从选定 ref 构建四个平台，并校验干净源码构建提供的同一提交完整验证证据。设置 `publish=true` 时，必须选择匹配的 `dsh-v<version>` 标签，工作流将已测试的压缩包及 `SHA256SUMS` 附加到对应 GitHub Release；Release 不存在时创建草稿。发布前仍须通过原生运行验证。仅检查部署目标不能证明已在最低 macOS 版本上运行。
+上游 PR 和 master CI 运行源码及构建脚本检查，不构建 SSH 可执行文件。修改 helper 启动、原生依赖或打包逻辑时须验证原生制品。[上游原生工作流](../../../.github/upstream-workflows/build-exe-for-ssh-helper.yml.disabled)记录了验证指定目标或全部四个目标的流程。上游 `CI master` 也定义了手动 `ssh-helper` 套件。[Release (SSH helper)](../../../.github/upstream-workflows/publish-ssh-helper.yml.disabled)默认使用 `publish=false`，从选定 ref 构建全部四个目标，并校验同一提交的干净构建是否提供完整证据。设置 `publish=true` 时，须选择匹配的 `dsh-v<version>` 标签，工作流会将已测试的压缩包和 `SHA256SUMS` 附加到对应的 Release，必要时创建草稿。发布须通过原生验证。确认最低 macOS 版本受支持时，要在该版本上运行。
 
 -----
 

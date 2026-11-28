@@ -8,7 +8,7 @@ import type { SessionRootsState } from '@deepseek-ai/dsh-api-session-controller/
 import { RemoteError, type RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-api-session-controller/remote'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface ResourceProtocolMap {
     /** Fresh owner-authorized directory facts for one exact Host Session. */
     'session-directories': SessionRootsState

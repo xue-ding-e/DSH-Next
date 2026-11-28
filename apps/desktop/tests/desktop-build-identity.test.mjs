@@ -274,6 +274,10 @@ function gh {
     }
     'release' {
       Add-Content -LiteralPath $env:TEST_CALLS -Value (ConvertTo-Json -InputObject $args -Compress)
+      if ($args[1] -ceq 'download') { Get-Content -LiteralPath $env:TEST_ALPHA_MANIFEST -Raw; return }
+      if ($args[1] -ceq 'upload' -and $args[-1].EndsWith('rc.yml')) {
+        Copy-Item -LiteralPath $args[-1] -Destination $env:TEST_RC_CAPTURE
+      }
       if ($args[1] -ceq 'upload') { $script:uploaded = $true }
       if ($args[1] -ceq 'edit') { $script:published = $true }
     }
@@ -285,13 +289,24 @@ function gh {
   try {
     const output = join(temporary, 'output')
     const calls = join(temporary, 'calls')
+    const capture = join(temporary, 'published-rc.yml')
     const assets = join(temporary, 'apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts')
     await mkdir(assets, { recursive: true })
-    const filenames = [`dsh-next-${releaseVersion}-win-x64-unsigned.exe`, 'SHA256SUMS', `${releaseChannel}.yml`, 'latest.yml']
+    const installer = `dsh-next-${releaseVersion}-win-x64-unsigned.exe`
+    const filenames = [installer, 'SHA256SUMS', `${releaseChannel}.yml`, 'latest.yml']
     await Promise.all(filenames.map(name => writeFile(join(assets, name), 'synthetic asset')))
+    const alphaManifest = join(assets, 'alpha.yml')
+    const sha512 = Buffer.alloc(64).toString('base64')
+    await writeFile(alphaManifest, `version: ${releaseVersion}\nfiles:\n  - url: ${installer}\n    sha512: ${sha512}\n    size: 1234\npath: ${installer}\nsha512: ${sha512}\n`)
     const tag = `v${releaseVersion}`
     const draft = { tag_name: tag, name: `DSH Next ${releaseVersion}`,
       draft: true, prerelease: true, target_commitish: sourceSha }
+    const published = { ...draft, draft: false }
+    const bridgeTag = tag.replace('-alpha.', '-rc.next-alpha.')
+    const bridge = { ...published, tag_name: bridgeTag, name: `DSH Next RC update to ${releaseVersion}`,
+      body: `Update feed for installed DSH Next RC clients from ${sourceSha}. Get the installer from https://github.com/example/fixture/releases/tag/${tag}.`,
+      assets: [{ name: 'rc.yml', state: 'uploaded' }] }
+    const alpha = releaseChannel === 'alpha'
     async function invoke({ releases, publish = false, tagCommit, newMain, head = sourceSha }) {
       await Promise.all([writeFile(output, ''), writeFile(calls, '')])
       const command = mock + (publish ? '& $env:TEST_PUBLISHER -SourceSha $env:NEXT_SOURCE_SHA -Version $env:NEXT_VERSION -Channel $env:NEXT_CHANNEL'
@@ -299,6 +314,7 @@ function gh {
       execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', command], {
         cwd: temporary, env: { ...system, GITHUB_REPOSITORY: 'example/fixture', GITHUB_OUTPUT: output,
           TEST_HEAD: head, TEST_PUBLISHER: publisher, TEST_CALLS: calls, TEST_RELEASES: JSON.stringify([[], releases]),
+          TEST_ALPHA_MANIFEST: alphaManifest, TEST_RC_CAPTURE: capture,
           TEST_TAG_COMMIT: tagCommit, TEST_NEW_MAIN: newMain, NEXT_SOURCE_SHA: sourceSha,
           NEXT_VERSION: releaseVersion, NEXT_CHANNEL: releaseChannel },
         encoding: 'utf8', stdio: 'pipe', timeout: 10_000, windowsHide: true,
@@ -308,12 +324,13 @@ function gh {
     }
     const initial = await invoke({ releases: [] })
     assert.equal(initial.output, 'build=true')
-    assert.deepEqual(await invoke({ releases: [{ ...draft, draft: false }], tagCommit: sourceSha }),
+    assert.deepEqual(await invoke({ releases: alpha ? [published, bridge] : [published], tagCommit: sourceSha }),
       { output: '', executed: [] })
     assert.deepEqual((await invoke({ releases: [draft] })).output.split(/\r?\n/u), [`draft_tag=${tag}`, 'build=true'])
 
     const create = await invoke({ releases: [], publish: true })
-    assert.deepEqual(create.executed.map(command => command[1]), ['create', 'upload', 'edit'])
+    const publishBridge = alpha ? ['download', 'create', 'upload', 'edit'] : []
+    assert.deepEqual(create.executed.map(command => command[1]), ['create', 'upload', 'edit', ...publishBridge])
     for (const operation of [create.executed[0], create.executed[2]]) {
       assert.equal(operation[2], tag)
       assert.equal(operation[operation.indexOf('--target') + 1], sourceSha)
@@ -321,12 +338,53 @@ function gh {
     }
 
     const resumed = await invoke({ releases: [draft], publish: true })
-    assert.deepEqual(resumed.executed.map(command => command[1]), ['upload', 'edit'])
+    assert.deepEqual(resumed.executed.map(command => command[1]), ['upload', 'edit', ...publishBridge])
     const [upload] = resumed.executed
     assert.deepEqual(upload.slice(0, 6), ['release', 'upload', tag, '--repo', 'example/fixture', '--clobber'])
     // PowerShell expands Windows short paths when it collects the release files with Get-Item.
     assert.deepEqual(await Promise.all(upload.slice(6).map(path => realpath(path))),
       await Promise.all(filenames.map(name => realpath(join(assets, name)))))
+
+    if (alpha) {
+      const pending = { ...bridge, draft: true, assets: [] }
+      assert.deepEqual((await invoke({ releases: [published], tagCommit: sourceSha })).output.split(/\r?\n/u),
+        [`draft_tag=${tag}`, 'build=true'])
+      const retry = await invoke({ releases: [published, pending], publish: true, tagCommit: sourceSha })
+      assert.deepEqual(retry.executed.map(command => command[1]), ['download', 'upload', 'edit'])
+      assert.equal(retry.executed[0][2], tag)
+      assert.equal(retry.executed[1][2], bridgeTag)
+      await assert.rejects(invoke({ releases: [published, { ...bridge, body: 'unrelated' }], tagCommit: sourceSha }),
+        /belongs to a different release/u)
+      await assert.rejects(invoke({ releases: [published, { ...bridge, assets: [] }], tagCommit: sourceSha }),
+        /missing its RC update feed/u)
+
+      const metadata = await readFile(capture, 'utf8')
+      const base = `https://github.com/${NEXT_DESKTOP_IDENTITY.repository}/releases`
+      const installedRc = '0.2.2-rc.5.20261119.35'
+      async function check(channel, version, tags, expectedTag, expectedMetadata) {
+        const updater = new AppUpdater(undefined, { version })
+        updater.channel = channel
+        updater.allowPrerelease = true
+        updater.allowDowngrade = false
+        const executor = { request: async options => {
+          const url = `${options.protocol}//${options.hostname}${options.path}`
+          if (url === `${base}.atom`) return `<feed>${tags.map(value => `<entry><title>${value}</title>`
+            + `<link href="${base}/tag/${value}"/><content>Release</content></entry>`).join('')}</feed>`
+          assert.equal(url, `${base}/download/${expectedTag}/${channel}.yml`)
+          return expectedMetadata
+        } }
+        const provider = new GitHubProvider({ provider: 'github', owner: 'xue-ding-e', repo: 'DSH-Next', channel },
+          updater, { platform: 'win32', executor, isUseMultipleRangeRequest: false })
+        const info = await provider.getLatestVersion()
+        assert.equal(info.version, releaseVersion)
+        assert.equal(info.tag, expectedTag)
+        assert.equal(await updater.isUpdateAvailable(info), channel === 'rc')
+        assert.equal(provider.resolveFiles(info)[0].url.href, `${base}/download/${tag}/${installer}`)
+        assert.equal(provider.resolveFiles(info)[0].info.sha512, sha512)
+      }
+      await check('rc', installedRc, [tag, bridgeTag, `v${installedRc}`], bridgeTag, metadata)
+      await check('alpha', releaseVersion, [bridgeTag, tag, `v${installedRc}`], tag, await readFile(alphaManifest, 'utf8'))
+    }
 
     const other = 'b'.repeat(40)
     const superseded = await invoke({ releases: [draft], publish: true, newMain: other })

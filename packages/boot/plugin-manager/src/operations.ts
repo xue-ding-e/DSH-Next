@@ -13,7 +13,8 @@ import {
 } from '@deepseek-ai/dsh-app-boot'
 import { PROFILE_TEMPLATES, DEFAULT_PROFILE_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
-import { parseInstallSpec } from './install-spec.ts'
+import { readLocalArchiveManifest } from './archive.ts'
+import { localArchiveInstall, parseInstallSpec } from './install-spec.ts'
 import { awaitTreeGone, leadsOwnGroup, treeAlive, type RunTree } from './run-tree.ts'
 import { incompatiblePlugin } from './failure.ts'
 import type { IncompatiblePlugin, PackageResult, Registry } from './types.ts'
@@ -176,18 +177,18 @@ const INSTALL_COMMANDS = new Set(['add', 'install', 'i'])
 /** Bound on a pre-install registry lookup when the caller names none. */
 const LOOKUP_TIMEOUT_MS = 20_000
 
-/** Package specs an install command names explicitly, in order. */
-function namedSpecs(args: readonly string[]): string[] {
+/** Package specs an install command names explicitly, with their original argument positions. */
+function namedSpecs(args: readonly string[]): { raw: string; position: number }[] {
   const index = args.findIndex(argument => !argument.startsWith('-'))
   const command = index < 0 ? undefined : args[index]
   if (command === undefined || !INSTALL_COMMANDS.has(command)) return []
-  return args.slice(index + 1).filter(argument => !argument.startsWith('-'))
+  return args.flatMap((raw, position) => position > index && !raw.startsWith('-') ? [{ raw, position }] : [])
 }
 
-/** The manifest a named spec would install, read without installing it.
+/** The manifest a named spec other than a local archive would install, read without installing it.
  * A path spec is read from disk. A registry spec asks pnpm's own configuration for the version the
- * range selects and its dsh requirements (`engines` and peerDependencies). A git or tarball spec needs the fetch itself, so the
- * check after installation is what judges it.
+ * range selects and its dsh requirements (`engines` and peerDependencies).
+ * Git and remote archive specs need a fetch and are checked after installation.
  * @param dir Profile directory the lookup runs in.
  * @param parsed Anchored and parsed install spec.
  * @param options Pnpm executable, prefix arguments, the caller's bound and signal.
@@ -308,13 +309,14 @@ function bundleComponentManifests(manifest: ProfileManifest, dir: string, anchor
  * Newly installed or updated direct dependencies are checked even when activation is disabled. With `expected`, each
  * of them must be the expected package, which must be installed at its version with a bundle declaration. Any other
  * untouched dependency never blocks an unrelated operation and stays denied at startup.
- * A denial before pnpm runs changes nothing; one after it restores the profile manifest and lockfile and reinstalls
- * the restored lockfile, while downloaded files stay in the pnpm store.
+ * An unverifiable named local archive rejects the entire installation before pnpm can write. A pre-install
+ * denial leaves the profile manifest, lockfile, and node_modules intact. A denial after installation restores
+ * the manifest and lockfile and reinstalls the restored lockfile. Downloads stay in the pnpm store.
  * @param context Launcher-owned profile and resolution locations.
  * @param args Pnpm arguments, before relative path anchoring.
  * @param options Output, activation and cancellation policy.
  * @returns Exit status, whether the silence bound stopped the run, and the diagnostic path.
- * A compatibility or `expected` denial returns exit code 1 and names what it refused.
+ * An archive verification, compatibility or `expected` denial returns exit code 1 and names what it refused.
  * Unsupported Host activation returns exit code 1 with named diagnostics; installed dependencies remain,
  * and no bundle selection changes are saved. Other reconciliation or filesystem errors reject.
  * Service output is bounded; CLI output uses inherited descriptors.
@@ -382,19 +384,24 @@ export async function runProfilePnpm(
   const exemptions = readProfileVersionExemptions(dir)
   // The run's own registry flags, so the lookup asks the registry the installation will use.
   const registryFlags = args.filter(argument => argument.startsWith('--registry='))
-  for (const raw of namedSpecs(args)) {
-    // A spec whose manifest cannot be read or validated is left to the run itself and to the check
-    // after installation, which reports what it could not validate.
+  const pnpmArgs = args.map(argument => anchorPathSpec(argument, context.cwd))
+  for (const { raw, position } of namedSpecs(args)) {
+    const archive = localArchiveInstall(raw, context.cwd)
+    const spec = archive?.spec ?? anchorPathSpec(raw, context.cwd)
+    pnpmArgs[position] = spec
     try {
-      const parsed = parseInstallSpec(anchorPathSpec(raw, context.cwd))
-      if (parsed.kind === 'registry' && installationBundle(parsed.name, context.installAnchor) !== undefined) {
-        preflight.push(bundledInstallRefusal(parsed.name))
+      const parsed = archive ?? parseInstallSpec(spec)
+      const installName = parsed.kind === 'registry' ? parsed.name : archive?.alias
+      if (installName !== undefined && installationBundle(installName, context.installAnchor) !== undefined) {
+        preflight.push(bundledInstallRefusal(installName))
         continue
       }
-      const manifest = await namedSpecManifest(dir, parsed, options, environment, registryFlags)
+      const manifest = archive === undefined
+        ? await namedSpecManifest(dir, parsed, options, environment, registryFlags)
+        : await readLocalArchiveManifest(archive.path, options.signal)
       if (manifest === undefined) continue
       const name = (manifest as ProfileManifest).name
-      if (parsed.kind === 'path' && name !== undefined && installationBundle(name, context.installAnchor) !== undefined) {
+      if ((archive !== undefined || parsed.kind === 'path') && name !== undefined && installationBundle(name, context.installAnchor) !== undefined) {
         preflight.push(bundledInstallRefusal(name))
         continue
       }
@@ -403,7 +410,12 @@ export async function runProfilePnpm(
         preflight.push(pluginCompatibilityWarning(issue))
         incompatible.push(incompatiblePlugin(issue))
       }
-    } catch (error) { void error; continue }
+    } catch (error) {
+      if (archive !== undefined) {
+        const reason = error instanceof Error ? error.message : String(error)
+        preflight.push(`Could not verify local package archive ${JSON.stringify(archive.path)}. ${reason}`)
+      }
+    }
   }
   if (preflight.length > 0) return await rejected(preflight, 'nothing was installed')
   const cancellation = new AbortController()
@@ -411,7 +423,7 @@ export async function runProfilePnpm(
   // run is killed: a lifecycle script outlives the pnpm process that started it.
   // The CLI keeps the caller's process group, so an interrupt still reaches it.
   const grouped = leadsOwnGroup(options.execution)
-  const child = execa(options.command ?? 'pnpm', [...options.args ?? [], ...args.map(arg => anchorPathSpec(arg, context.cwd))], {
+  const child = execa(options.command ?? 'pnpm', [...options.args ?? [], ...pnpmArgs], {
     cwd: dir, env: environment, extendEnv: false, reject: false,
     stdout: options.execution === 'cli' ? 'inherit' : 'pipe',
     stderr: options.execution === 'cli' ? 'inherit' : 'pipe',

@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { getDshRuntimeVersion, initProfile, readProfileManifest } from '@deepseek-ai/dsh-app-boot'
 import { anchorPathSpec, readProfileRegistry, runPluginCommand, runProfilePnpm, viewProfilePackage } from '../src/operations.ts'
+import { packTestArchive } from './archive-fixture.ts'
 
 /** The manifest fields an inspection prints. */
 const VIEW_FIELDS = ['name', 'version', 'description', 'dsh'] as const
@@ -341,23 +342,74 @@ it('installs a compatible path spec', async () => {
   expect(readProfileManifest('test', dir).dsh?.profile?.bundles).toEqual(['plugin'])
 })
 
-it.each(['registry', 'directory', 'tarball'] as const)('refuses a bundled dependency from %s in a profile install', async (kind) => {
+it.each(['registry', 'directory', 'local archive', 'local archive alias', 'remote archive'] as const)('refuses a bundled dependency from %s in a profile install', async (kind) => {
   const { home, dir, context, pnpm } = fixture()
   const name = 'bundled-plugin'
   install(home, name)
   writeFileSync(context.installAnchor, JSON.stringify({ dependencies: { [name]: '1.0.0' } }))
   const manifestPath = join(dir, 'package.json')
   const original = readFileSync(manifestPath, 'utf8')
-  const spec = kind === 'registry' ? `${name}@0.2.2-alpha.2`
-    : kind === 'directory' ? join(home, 'node_modules', name) : 'https://example.com/bundle.tgz'
+  const source = join(home, 'node_modules', name)
+  const tarball = join(home, 'bundle.tgz')
+  let spec: string
+  switch (kind) {
+    case 'registry': spec = `${name}@0.2.2-alpha.2`; break
+    case 'directory': spec = source; break
+    case 'remote archive': spec = 'https://example.com/bundle.tgz'; break
+    case 'local archive':
+      packTestArchive(tarball, source)
+      spec = `file:${tarball}`
+      break
+    case 'local archive alias': {
+      const other = join(home, 'other')
+      mkdirSync(other)
+      writeFileSync(join(other, 'package.json'), '{"name":"other","version":"1.0.0"}')
+      packTestArchive(tarball, other)
+      spec = `${name}@file:./bundle.tgz`
+      break
+    }
+  }
   pnpm.mutate = (target) => { install(target, name) }
 
   const result = await runProfilePnpm(context, ['add', spec], { execution: 'service', outputBytes: 8192 })
   expect(result.exitCode).toBe(1)
   expect(result.output).toContain(`${name} is supplied by this DSH installation`)
   expect(readFileSync(manifestPath, 'utf8')).toBe(original)
-  expect(command.run.mock.calls.map(call => call[1])).toEqual(kind === 'tarball'
+  expect(command.run.mock.calls.map(call => call[1])).toEqual(kind === 'remote archive'
     ? [['add', spec], ['install', '--config.lockfile=false']] : [])
+})
+
+it.each([
+  { material: 'missing', reason: 'ENOENT' },
+  { material: 'a directory', reason: 'regular archive file' },
+  { material: 'invalid gzip', reason: 'unexpected end of file' },
+  { material: 'invalid JSON', reason: 'valid UTF-8 JSON' },
+  { material: 'invalid dsh requirements', reason: 'engines.dsh must be a string' },
+])('refuses a named batch when a local archive is $material', async ({ material, reason }) => {
+  const { context, home, dir } = fixture()
+  const profileManifest = join(dir, 'package.json')
+  const before = readFileSync(profileManifest)
+  const source = join(home, 'source')
+  const tarball = join(home, 'local.tgz')
+  mkdirSync(source)
+  writeFileSync(join(source, 'package.json'), '{"name":"valid","version":"1.0.0"}')
+  packTestArchive(join(home, 'valid.tgz'), source)
+  if (material === 'a directory') mkdirSync(tarball)
+  if (material === 'invalid gzip') writeFileSync(tarball, Buffer.from([0x1f, 0x8b, 0x08, 0x00]))
+  if (material === 'invalid JSON' || material === 'invalid dsh requirements') {
+    writeFileSync(join(source, 'package.json'), material === 'invalid JSON' ? '{' : '{"name":"bad","version":"1.0.0","engines":{"dsh":5}}')
+    packTestArchive(tarball, source)
+  }
+  const outcome = await runProfilePnpm(context, ['install', './valid.tgz', 'file:local.tgz'], { execution: 'service', outputBytes: 8192 })
+  expect(outcome.exitCode).toBe(1)
+  expect(outcome.output).toContain('Could not verify local package archive')
+  expect(outcome.output).toContain('local.tgz')
+  expect(outcome.output).toContain(reason)
+  expect(outcome.output).toContain('nothing was installed')
+  expect(command.run).not.toHaveBeenCalled()
+  expect(readFileSync(profileManifest)).toEqual(before)
+  expect(existsSync(join(dir, 'node_modules'))).toBe(false)
+  expect(existsSync(join(dir, 'pnpm-lock.yaml'))).toBe(false)
 })
 
 it('runs the install with the caller\'s flags and its path specs anchored', async () => {
@@ -385,7 +437,7 @@ it.each([
   expect(readProfileManifest('test', dir).dsh?.profile?.bundles).toEqual(['plugin'])
 })
 
-it.each(['github:owner/repo', 'https://example.com/plugin.tgz'])(
+it.each(['github:owner/repo', 'https://example.com/plugin.tgz', 'owner/repo.tgz'])(
   'reaches the install for %s without asking the registry', async (spec) => {
     const { context, pnpm } = fixture()
     expect(await runProfilePnpm(context, ['add', spec], { execution: 'service', outputBytes: 8192 }))
@@ -394,6 +446,14 @@ it.each(['github:owner/repo', 'https://example.com/plugin.tgz'])(
     expect(command.run).toHaveBeenCalledTimes(1)
     expect(command.run.mock.calls[0]?.[1]).toEqual(['add', spec])
   })
+
+it.each(['fixture.tgz', '@fixture/runtime.tar.gz', 'fixture@stable.tgz'])('keeps the registry interpretation of %s', async (spec) => {
+  const { context, pnpm } = fixture()
+  expect(await runProfilePnpm(context, ['add', spec], { execution: 'service', outputBytes: 8192 }))
+    .toMatchObject({ exitCode: 0 })
+  expect(pnpm.views).toEqual([spec])
+  expect(command.run.mock.lastCall?.[1]).toEqual(['add', spec])
+})
 
 it('makes no registry lookup for commands that are not installs', async () => {
   const { context, pnpm } = fixture()

@@ -2,7 +2,7 @@ import { english, type MailboxTranslate } from './locales.ts'
 /** Untrusted messages remain text nodes; read acknowledgement does not execute them. */
 import type { MailboxMessage } from '@deepseek-ai/dsh-api-session-mailbox-controller/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import css from './MailboxDialog.module.css'
 
 const receiptKeys = { queued: 'receiptQueued', acknowledged: 'receiptAcknowledged', cancelled: 'receiptCancelled' } as const

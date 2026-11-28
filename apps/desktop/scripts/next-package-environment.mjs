@@ -2,14 +2,15 @@
 import { NEXT_DESKTOP_IDENTITY } from '../src/next-distribution.ts'
 
 /**
- * Select an unsigned Next package without inheriting upstream release services or signing credentials.
+ * Select an unsigned Next package without inheriting upstream release services,
+ * signing credentials, or Git's process-local config overrides.
  * @param {NodeJS.ProcessEnv} environment Build-tool environment, never changed in place.
  * @returns {NodeJS.ProcessEnv} Isolated settings for the unsigned Next package.
  */
 export function nextDesktopPackageEnvironment(environment = process.env) {
   return {
     ...Object.fromEntries(Object.entries(environment).filter(([name]) =>
-      !/KEY|SECRET|TOKEN|PASSWORD|^APPLE_|^(?:WIN_)?CSC_|^DOWNLOAD_|^DSH_DESKTOP_/iu.test(name))),
+      !/KEY|SECRET|TOKEN|PASSWORD|^APPLE_|^(?:WIN_)?CSC_|^DOWNLOAD_|^DSH_DESKTOP_|^GIT_CONFIG_(?:COUNT|PARAMETERS|VALUE_\d+)$/iu.test(name))),
     DSH_DESKTOP_DISTRIBUTION: 'next',
     DSH_DESKTOP_APP_ID: NEXT_DESKTOP_IDENTITY.appId,
     DSH_DESKTOP_UNSIGNED: '1',

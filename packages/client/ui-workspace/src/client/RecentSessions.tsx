@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import {
   IconArchiveOffOutlineRegular, IconArchiveCheckOutlineRegular, IconQueueOutlineRegular,
   IconSearchOutlineRegular, IconSlidersTwoOutlineRegular, Menu, Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import { deriveSidebarGroups, sidebarOrganizationOf } from './sidebar-organization.ts'

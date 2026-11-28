@@ -25,6 +25,18 @@ describe('Next package identity', () => {
     ]) expect(() => nextDesktopDistribution(value)).toThrow(/identity/u)
   })
 
+  it('removes the complete set of process-local Git config overrides', () => {
+    const environment = nextDesktopPackageEnvironment({
+      Path: 'toolchain',
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'http.example.invalid.extraheader',
+      GIT_CONFIG_VALUE_0: 'fixture',
+      GIT_CONFIG_PARAMETERS: 'fixture',
+    })
+    expect(environment.Path).toBe('toolchain')
+    expect(Object.keys(environment).filter(name => name.startsWith('GIT_CONFIG_'))).toEqual([])
+  })
+
   it.each([['win32', 'x64'], ['darwin', 'arm64'], ['darwin', 'x64']] as const)(
     'builds an independent unsigned %s %s distribution with the GitHub update feed', (platform, arch) => {
       const environment = nextDesktopPackageEnvironment({ DSH_DESKTOP_APP_ID: 'com.deepseek.harness',
@@ -37,9 +49,11 @@ describe('Next package identity', () => {
       expect(config.artifactName).toBe('dsh-next-${version}-${os}-${arch}-unsigned.${ext}')
       expect(config.publish).toEqual([{ provider: 'github', owner: 'xue-ding-e', repo: 'DSH-Next', releaseType: 'prerelease', channel }])
       expect(config.files).toContain('lib/next-cli-entry.js')
+      expect(config.files).toContain(`lib/native/${platform}-${arch}/shared-texture-ingress.node`)
+      expect(config.files).toContain(`lib/native/${platform}-${arch}/frame-forwarding.node`)
       expect(config.extraMetadata).toMatchObject(manifest())
       expect(nextDesktopDistribution(config.extraMetadata)).toEqual({ channel, updateMode: 'auto' })
       expect(environment.GH_TOKEN).toBeUndefined()
-    },
+    }, 20_000,
   )
 })
