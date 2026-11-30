@@ -250,6 +250,7 @@ test('Next release planning and publication resume one draft and skip a publishe
 $ErrorActionPreference = 'Stop'
 $script:published = $false
 $script:uploaded = $false
+$script:uploadedBridge = $false
 function git {
   $global:LASTEXITCODE = 0
   if ($args[0] -ceq 'rev-parse') { $env:TEST_HEAD; return }
@@ -267,7 +268,9 @@ function gh {
   switch ($args[0]) {
     'api' {
       if ($args[1].EndsWith('/git/ref/heads/main')) {
-        if ($script:uploaded -and $env:TEST_NEW_MAIN) { $env:TEST_NEW_MAIN } else { $env:NEXT_SOURCE_SHA }
+        if ($script:uploadedBridge -and $env:TEST_NEW_MAIN_AT_BRIDGE) { $env:TEST_NEW_MAIN_AT_BRIDGE }
+        elseif ($script:uploaded -and $env:TEST_NEW_MAIN) { $env:TEST_NEW_MAIN }
+        else { $env:NEXT_SOURCE_SHA }
       } else {
         $env:TEST_RELEASES
       }
@@ -277,6 +280,7 @@ function gh {
       if ($args[1] -ceq 'download') { Get-Content -LiteralPath $env:TEST_ALPHA_MANIFEST -Raw; return }
       if ($args[1] -ceq 'upload' -and $args[-1].EndsWith('rc.yml')) {
         Copy-Item -LiteralPath $args[-1] -Destination $env:TEST_RC_CAPTURE
+        $script:uploadedBridge = $true
       }
       if ($args[1] -ceq 'upload') { $script:uploaded = $true }
       if ($args[1] -ceq 'edit') { $script:published = $true }
@@ -307,7 +311,8 @@ function gh {
       body: `Update feed for installed DSH Next RC clients from ${sourceSha}. Get the installer from https://github.com/example/fixture/releases/tag/${tag}.`,
       assets: [{ name: 'rc.yml', state: 'uploaded' }] }
     const alpha = releaseChannel === 'alpha'
-    async function invoke({ releases, publish = false, tagCommit, newMain, head = sourceSha }) {
+    const confirmed = [`published_tag=${tag}`, ...alpha ? [`published_rc_tag=${bridgeTag}`] : []]
+    async function invoke({ releases, publish = false, tagCommit, newMain, newMainAtBridge, head = sourceSha }) {
       await Promise.all([writeFile(output, ''), writeFile(calls, '')])
       const command = mock + (publish ? '& $env:TEST_PUBLISHER -SourceSha $env:NEXT_SOURCE_SHA -Version $env:NEXT_VERSION -Channel $env:NEXT_CHANNEL'
         : '& $env:TEST_PUBLISHER -SourceSha $env:NEXT_SOURCE_SHA')
@@ -315,7 +320,7 @@ function gh {
         cwd: temporary, env: { ...system, GITHUB_REPOSITORY: 'example/fixture', GITHUB_OUTPUT: output,
           TEST_HEAD: head, TEST_PUBLISHER: publisher, TEST_CALLS: calls, TEST_RELEASES: JSON.stringify([[], releases]),
           TEST_ALPHA_MANIFEST: alphaManifest, TEST_RC_CAPTURE: capture,
-          TEST_TAG_COMMIT: tagCommit, TEST_NEW_MAIN: newMain, NEXT_SOURCE_SHA: sourceSha,
+          TEST_TAG_COMMIT: tagCommit, TEST_NEW_MAIN: newMain, TEST_NEW_MAIN_AT_BRIDGE: newMainAtBridge, NEXT_SOURCE_SHA: sourceSha,
           NEXT_VERSION: releaseVersion, NEXT_CHANNEL: releaseChannel },
         encoding: 'utf8', stdio: 'pipe', timeout: 10_000, windowsHide: true,
       })
@@ -324,13 +329,15 @@ function gh {
     }
     const initial = await invoke({ releases: [] })
     assert.equal(initial.output, 'build=true')
-    assert.deepEqual(await invoke({ releases: alpha ? [published, bridge] : [published], tagCommit: sourceSha }),
-      { output: '', executed: [] })
+    const planned = await invoke({ releases: alpha ? [published, bridge] : [published], tagCommit: sourceSha })
+    assert.deepEqual(planned.output.split(/\r?\n/u), confirmed)
+    assert.deepEqual(planned.executed, [])
     assert.deepEqual((await invoke({ releases: [draft] })).output.split(/\r?\n/u), [`draft_tag=${tag}`, 'build=true'])
 
     const create = await invoke({ releases: [], publish: true })
     const publishBridge = alpha ? ['download', 'create', 'upload', 'edit'] : []
     assert.deepEqual(create.executed.map(command => command[1]), ['create', 'upload', 'edit', ...publishBridge])
+    assert.deepEqual(create.output.split(/\r?\n/u), confirmed)
     for (const operation of [create.executed[0], create.executed[2]]) {
       assert.equal(operation[2], tag)
       assert.equal(operation[operation.indexOf('--target') + 1], sourceSha)
@@ -339,6 +346,7 @@ function gh {
 
     const resumed = await invoke({ releases: [draft], publish: true })
     assert.deepEqual(resumed.executed.map(command => command[1]), ['upload', 'edit', ...publishBridge])
+    assert.deepEqual(resumed.output.split(/\r?\n/u), confirmed)
     const [upload] = resumed.executed
     assert.deepEqual(upload.slice(0, 6), ['release', 'upload', tag, '--repo', 'example/fixture', '--clobber'])
     // PowerShell expands Windows short paths when it collects the release files with Get-Item.
@@ -351,6 +359,7 @@ function gh {
         [`draft_tag=${tag}`, 'build=true'])
       const retry = await invoke({ releases: [published, pending], publish: true, tagCommit: sourceSha })
       assert.deepEqual(retry.executed.map(command => command[1]), ['download', 'upload', 'edit'])
+      assert.deepEqual(retry.output.split(/\r?\n/u), confirmed)
       assert.equal(retry.executed[0][2], tag)
       assert.equal(retry.executed[1][2], bridgeTag)
       await assert.rejects(invoke({ releases: [published, { ...bridge, body: 'unrelated' }], tagCommit: sourceSha }),
@@ -384,11 +393,15 @@ function gh {
       }
       await check('rc', installedRc, [tag, bridgeTag, `v${installedRc}`], bridgeTag, metadata)
       await check('alpha', releaseVersion, [bridgeTag, tag, `v${installedRc}`], tag, await readFile(alphaManifest, 'utf8'))
+      const stoppedAtBridge = await invoke({ releases: [], publish: true, newMainAtBridge: 'b'.repeat(40) })
+      assert.deepEqual(stoppedAtBridge.executed.map(command => command[1]), ['create', 'upload', 'edit', 'download', 'create', 'upload'])
+      assert.equal(stoppedAtBridge.output, '')
     }
 
     const other = 'b'.repeat(40)
     const superseded = await invoke({ releases: [draft], publish: true, newMain: other })
     assert.deepEqual(superseded.executed.map(command => command[1]), ['upload'])
+    assert.equal(superseded.output, '')
     await assert.rejects(invoke({ releases: [{ ...draft, target_commitish: other }], publish: true }), /belongs to a different release/u)
     await assert.rejects(invoke({ releases: [draft], tagCommit: other }), /conflicts with the Next build/u)
     await assert.rejects(invoke({ releases: [], head: other }), /Expected checkout/u)

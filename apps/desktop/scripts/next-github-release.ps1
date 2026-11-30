@@ -104,10 +104,19 @@ function Get-RcBridge([object[]] $AllReleases, [string] $AlphaTag) {
     return $release
 }
 
+function Write-PublishedTags([string] $Tag) {
+    if (!$env:GITHUB_OUTPUT) { return }
+    "published_tag=$Tag" >> $env:GITHUB_OUTPUT
+    $bridgeTag = Get-RcBridgeTag $Tag
+    if ($bridgeTag) { "published_rc_tag=$bridgeTag" >> $env:GITHUB_OUTPUT }
+}
+
 function Publish-RcBridge([string] $AlphaTag, $Draft) {
     $bridgeTag = Get-RcBridgeTag $AlphaTag
-    if (!$bridgeTag) { return }
-    if ($Draft -and !$Draft.draft) { return }
+    if (!$bridgeTag -or ($Draft -and !$Draft.draft)) {
+        Write-PublishedTags $AlphaTag
+        return
+    }
     $tagCommit = Get-TagCommit $bridgeTag
     if ($tagCommit -and $tagCommit -cne $SourceSha) { throw "Remote tag $bridgeTag points to $tagCommit, expected $SourceSha." }
     if (!(Test-MainTip)) { return }
@@ -136,6 +145,7 @@ function Publish-RcBridge([string] $AlphaTag, $Draft) {
         Invoke-GitHub @('release', 'edit', $bridgeTag, '--repo', $repository, '--target', $SourceSha, '--draft=false')
         if ((Get-TagCommit $bridgeTag) -cne $SourceSha) { throw "Published release $bridgeTag does not point to $SourceSha." }
         Write-Host "Next RC update feed published for $AlphaTag as $bridgeTag."
+        Write-PublishedTags $AlphaTag
     } finally {
         [IO.File]::Delete($feed)
         [IO.Directory]::Delete($temporary)
@@ -169,6 +179,7 @@ if ($published) {
         }
     }
     Write-Host "Next release already published for $SourceSha as $($published.tag_name)."
+    Write-PublishedTags $published.tag_name
     return
 }
 $drafts = @($releases | Where-Object { $_.draft })

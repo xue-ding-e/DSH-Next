@@ -67,20 +67,20 @@ jobs:
         run: ./apps/desktop/scripts/next-github-release.ps1 -SourceSha $env:NEXT_SOURCE_SHA
 
       - name: Set up pnpm
-        if: steps.release.outputs.build == 'true'
+        if: steps.release.outputs.build == 'true' || steps.release.outputs.published_tag != ''
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
         with:
           version: 11.28.5
 
       - name: Set up Node.js
-        if: steps.release.outputs.build == 'true'
+        if: steps.release.outputs.build == 'true' || steps.release.outputs.published_tag != ''
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 24.22.3
           cache: pnpm
 
       - name: Install dependencies
-        if: steps.release.outputs.build == 'true'
+        if: steps.release.outputs.build == 'true' || steps.release.outputs.published_tag != ''
         run: pnpm install --frozen-lockfile
 
       - name: Resolve release version
@@ -114,7 +114,10 @@ jobs:
 
       - name: Validate release build identity
         if: steps.release.outputs.build == 'true'
-        run: node --test apps/desktop/tests/desktop-build-identity.test.mjs
+        run: >-
+          node --test
+          apps/desktop/tests/desktop-build-identity.test.mjs
+          apps/desktop/tests/verify-next-release-assets.test.mjs
 
       - name: Build unsigned DSH Next installer
         if: steps.release.outputs.build == 'true'
@@ -188,7 +191,17 @@ jobs:
 
       - name: Publish GitHub Release
         if: steps.release.outputs.build == 'true'
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           NEXT_SOURCE_SHA: ${{ steps.source.outputs.sha }}
         run: ./apps/desktop/scripts/next-github-release.ps1 -SourceSha $env:NEXT_SOURCE_SHA -Version $env:NEXT_VERSION -Channel $env:NEXT_CHANNEL
+
+      - name: Verify public release assets
+        if: steps.publish.outputs.published_tag != '' || steps.release.outputs.published_tag != ''
+        timeout-minutes: 45
+        env:
+          NEXT_SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          NEXT_PUBLISHED_TAG: ${{ steps.publish.outputs.published_tag || steps.release.outputs.published_tag }}
+          NEXT_PUBLISHED_RC_TAG: ${{ steps.publish.outputs.published_rc_tag || steps.release.outputs.published_rc_tag }}
+        run: node ./apps/desktop/scripts/verify-next-release-assets.mjs
