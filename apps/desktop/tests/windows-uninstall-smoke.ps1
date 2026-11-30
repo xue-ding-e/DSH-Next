@@ -36,6 +36,14 @@ function New-FixtureRoot([string]$Parent) {
     $fixtureRoots.Add($directory)
     return $directory.FullName
 }
+function Get-InstallFileDigest([string]$Path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [IO.File]::OpenRead($Path)
+        try { return [Convert]::ToBase64String($sha.ComputeHash($stream)) }
+        finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+}
 function Get-FixtureShortName([string]$Path) {
     $shortPath = $fileSystem.GetFile($Path).ShortPath
     if ($shortPath -and [IO.Path]::GetFileName($shortPath) -ine [IO.Path]::GetFileName($Path) -and
@@ -218,8 +226,8 @@ try {
         }
         if ($mode -eq 'main-locked') {
             $application = Join-Path $installPath ($ProductName + '.exe')
-            $applicationHash = (Get-FileHash -LiteralPath $application).Hash
-            $uninstallerHash = (Get-FileHash -LiteralPath $registeredUninstaller).Hash
+            $applicationHash = Get-InstallFileDigest $application
+            $uninstallerHash = Get-InstallFileDigest $registeredUninstaller
             $held = [IO.File]::Open($application, 'Open', 'Read', 'Read')
         }
         $process = Start-Process -FilePath $launchUninstaller -ArgumentList $arguments -PassThru -WindowStyle ($(if ($mode -in @('interactive','save-report')) { 'Normal' } else { 'Hidden' }))
@@ -270,8 +278,8 @@ try {
             if (-not $report.Contains($ProductName + '.exe') -or -not $report.Contains('32')) { throw 'Locked executable missing from report' }
             if (-not (Test-Path -LiteralPath (Join-Path $installPath ('Uninstall ' + $ProductName + '.exe')))) { throw 'Retry uninstaller was removed' }
             if ((Get-ItemProperty -LiteralPath $arpKey).InstallLocation.TrimEnd('\') -ne $installPath) { throw 'Retry uninstall entry was changed' }
-            if ((Get-FileHash -LiteralPath $application).Hash -cne $applicationHash -or
-                (Get-FileHash -LiteralPath $registeredUninstaller).Hash -cne $uninstallerHash) {
+            if ((Get-InstallFileDigest $application) -cne $applicationHash -or
+                (Get-InstallFileDigest $registeredUninstaller) -cne $uninstallerHash) {
                 throw 'A blocked uninstall changed the application or its registered uninstaller.'
             }
             foreach ($path in @((Join-Path $userDataPath 'Local State'), (Join-Path $productDataPath 'state.txt'), (Join-Path $cachePath 'download.txt'))) {
