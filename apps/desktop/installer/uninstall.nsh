@@ -8,7 +8,9 @@
     !define /ifndef DSH_PROTOCOL_KEY "Software\Classes\dsh-next"
   !endif
 !endif
-Var UnTarget
+!ifndef DSH_NEXT_UNINSTALL
+  Var UnTarget
+!endif
 Var UnHome
 Var UnSession
 Var UnDirectoryOnly
@@ -116,11 +118,13 @@ Function un.FinishCleanup
   ${EndIf}
 FunctionEnd
 
-; The helper refuses unsafe roots, the installation and the Harness home, and never descends into reparse points;
-; failed auxiliary removals are recorded while other siblings continue.
-Function un.RemoveData
-  System::Call '$PLUGINSDIR\window-frame.dll::UninstallData(p $UnSession, w "$UnTarget", w "$INSTDIR", w "$UnHome") ?c'
-FunctionEnd
+!ifndef DSH_NEXT_UNINSTALL
+  ; The helper refuses unsafe roots, the installation and the Harness home, and never descends into reparse points;
+  ; failed auxiliary removals are recorded while other siblings continue.
+  Function un.RemoveData
+    System::Call '$PLUGINSDIR\window-frame.dll::UninstallData(p $UnSession, w "$UnTarget", w "$INSTDIR", w "$UnHome") ?c'
+  FunctionEnd
+!endif
 
 Function un.CleanData
   !ifdef DSH_NEXT_UNINSTALL
