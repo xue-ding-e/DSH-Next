@@ -12,8 +12,7 @@ $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 $expected = Get-Content (Join-Path $PSScriptRoot 'expected/windows-uninstall.json') -Raw | ConvertFrom-Json
 $roaming = [Environment]::GetFolderPath('ApplicationData')
 $local = [Environment]::GetFolderPath('LocalApplicationData')
-$installPath = Join-Path $OutputDirectory 'Uninstall App'
-$homePath = Join-Path $OutputDirectory 'Harness Home'
+$defaultInstallPath = Join-Path $OutputDirectory 'Uninstall App'
 $externalPath = Join-Path $OutputDirectory 'External Project'
 $productDataPath = Join-Path $roaming $ProductName
 # Electron nests user data under the package scope; electron-builder strips the separator from the updater cache name.
@@ -27,8 +26,56 @@ $protocolKey = "Software\Classes\dsh-test-$RegistryKey"
 $process = $null
 $setup = $null
 $held = $null
+$fixtureRoots = [Collections.Generic.List[IO.DirectoryInfo]]::new()
 $originalHome = [Environment]::GetEnvironmentVariable('DSH_HOME', 'Process')
 $strings = (Get-Content (Join-Path $PSScriptRoot "../installer/locales/$Language.json") -Encoding UTF8 -Raw | ConvertFrom-Json).strings
+
+function New-FixtureRoot([string]$Parent) {
+    $path = Join-Path $Parent ('dsh-uninstall-' + [Guid]::NewGuid().ToString('N'))
+    $directory = New-Item -ItemType Directory -Path $path
+    $fixtureRoots.Add($directory)
+    return $directory.FullName
+}
+function Get-FixtureShortName([string]$Path) {
+    $shortPath = $fileSystem.GetFile($Path).ShortPath
+    if ($shortPath -and [IO.Path]::GetFileName($shortPath) -ine [IO.Path]::GetFileName($Path) -and
+        [IO.Path]::GetFullPath($shortPath) -ieq [IO.Path]::GetFullPath($Path)) {
+        return $shortPath
+    }
+}
+function Find-ShortNameFixtureRoot([string]$ProfileDirectory) {
+    $candidates = if ($env:DSH_TEST_SHORT_NAME_DIRECTORY) { @($env:DSH_TEST_SHORT_NAME_DIRECTORY) } else {
+        @($OutputDirectory, (Join-Path $local 'Temp'), [IO.Path]::GetTempPath(), $env:RUNNER_TEMP, $ProfileDirectory)
+    }
+    $attempts = [Collections.Generic.List[string]]::new()
+    foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
+        try {
+            $parent = [IO.Path]::GetFullPath($candidate)
+            if ($parent -notmatch '^[A-Za-z]:\\' -or -not [IO.Directory]::Exists($parent)) {
+                $attempts.Add("$candidate (requires an existing local directory)")
+                continue
+            }
+            $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($parent))
+            if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.DriveFormat -ne 'NTFS') {
+                $attempts.Add("$candidate (requires fixed NTFS)")
+                continue
+            }
+            $testRoot = New-FixtureRoot $parent
+            $probe = Join-Path $testRoot 'Uninstall Short Name Probe.exe'
+            [IO.File]::WriteAllText($probe, '')
+            try { $shortName = Get-FixtureShortName $probe } finally { [IO.File]::Delete($probe) }
+            if ($shortName) {
+                Write-Host "Short-name fixture volume $($drive.Name), probe $([IO.Path]::GetFileName($shortName))."
+                return $testRoot
+            }
+            $attempts.Add("$candidate (no alternate file name)")
+        } catch {
+            $attempts.Add("$candidate ($($_.Exception.Message))")
+        }
+    }
+    throw "Short-name uninstall needs a writable NTFS directory that creates 8.3 file names. Tried $($attempts -join ', '). DSH_TEST_SHORT_NAME_DIRECTORY can select a dedicated directory."
+}
+
 function Wait-Text([string]$Text) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -57,7 +104,15 @@ function Wait-Exit([string]$Mode = 'installation takeover') {
     }
 }
 try {
+    $profileDirectory = [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\')
+    $homeParent = if ($OutputDirectory.StartsWith($profileDirectory + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        $OutputDirectory
+    } else { New-FixtureRoot $profileDirectory }
+    $homePath = Join-Path $homeParent 'Harness Home'
+    $fileSystem = New-Object -ComObject Scripting.FileSystemObject
+    $shortNameRoot = Find-ShortNameFixtureRoot $profileDirectory
     foreach ($mode in $expected.cases) {
+        $installPath = if ($mode -eq 'missing-location-short') { Join-Path $shortNameRoot 'Uninstall App' } else { $defaultInstallPath }
         $setup = Start-Process -FilePath $Installer -ArgumentList ('/S /D=' + $installPath) -PassThru -WindowStyle Hidden
         Wait-InstallerProcess $setup
         $setup.Dispose(); $setup = $null
@@ -90,10 +145,12 @@ try {
             Set-ItemProperty $arpKey UninstallString $alternateCommand
         }
         if ($mode -eq 'missing-location-short') {
-            $uninstallFile = Join-Path $installPath ('Uninstall ' + $ProductName + '.exe')
-            $shortFile = (New-Object -ComObject Scripting.FileSystemObject).GetFile($uninstallFile).ShortPath
-            if ($shortFile -ceq $uninstallFile) { throw 'Short-name fixture has no alternate name' }
-            Set-ItemProperty $arpKey UninstallString ('"' + $shortFile + '" /currentuser')
+            $shortFile = Get-FixtureShortName $registeredUninstaller
+            if (-not $shortFile) { throw "Installed uninstaller has no matching 8.3 file name: $registeredUninstaller" }
+            $shortCommand = '"' + $shortFile + '" /currentuser'
+            Set-ItemProperty -LiteralPath $arpKey -Name UninstallString -Value $shortCommand
+            if ((Get-ItemPropertyValue -LiteralPath $arpKey -Name UninstallString) -cne $shortCommand) { throw 'Short-name uninstall command was not registered' }
+            Write-Output "Registered short-name uninstaller $shortFile."
         }
         $desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) ($ProductName + '.lnk')
         $startLink = Join-Path ([Environment]::GetFolderPath('Programs')) ($ProductName + '.lnk')
@@ -135,8 +192,8 @@ try {
         if ($mode -eq 'home-inside') { $env:DSH_HOME = Join-Path $userDataPath 'home' } else { Remove-Item Env:DSH_HOME -ErrorAction SilentlyContinue }
         if ($mode -eq 'home-slash') { $env:DSH_HOME = $homePath.Replace('\', '/') }
         if ($mode -eq 'home-tilde') {
-            if (-not $homePath.StartsWith($env:USERPROFILE + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Tilde fixture must be inside USERPROFILE' }
-            $env:DSH_HOME = '~/' + $homePath.Substring($env:USERPROFILE.Length + 1).Replace('\', '/')
+            if (-not $homePath.StartsWith($profileDirectory + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Tilde fixture must be inside USERPROFILE' }
+            $env:DSH_HOME = '~/' + $homePath.Substring($profileDirectory.Length + 1).Replace('\', '/')
         }
         if ($mode -eq 'home-slash-inside') { $env:DSH_HOME = (Join-Path $userDataPath 'home').Replace('\', '/') }
         if ($mode -in @('registration-error', 'save-report')) {
@@ -262,6 +319,7 @@ try {
         Write-Output "passed: $mode"
     }
     # Real replacement publishes B after the old A uninstaller has been retained.
+    $installPath = $defaultInstallPath
     $setup = Start-Process $Installer -ArgumentList ('/S /D=' + $installPath) -PassThru -WindowStyle Hidden
     Wait-InstallerProcess $setup
     $setup.Dispose(); $setup = $null
@@ -390,5 +448,11 @@ try {
         $target = [IO.Path]::GetFullPath($pair[0])
         if ([IO.Path]::GetDirectoryName($target) -ne $pair[1] -or -not ([IO.Path]::GetFileName($target).StartsWith('Harness Installer Test ') -or [IO.Path]::GetFileName($target).StartsWith('@harness-installer-test'))) { throw 'Unexpected fixture cleanup path' }
         if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+    }
+    foreach ($directory in $fixtureRoots) {
+        $target = Get-Item -LiteralPath $directory.FullName -Force
+        if ($target.FullName -ine $directory.FullName -or -not $target.PSIsContainer -or
+            ($target.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Unexpected fixture cleanup path: $($directory.FullName)" }
+        [IO.Directory]::Delete(('\\?\' + $target.FullName), $true)
     }
 }
