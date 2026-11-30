@@ -161,8 +161,13 @@ $afterRepair = Invoke-CommandWorker 'inspect'
 if (-not $afterRepair.managed -or -not $afterRepair.available) { throw 'Upgrade or repair changed command ownership.' }
 Remove-Next
 if (Test-Path -LiteralPath $protocol) { throw 'The owned protocol handler survived uninstall.' }
-if ((Get-ItemPropertyValue -LiteralPath $commandOwner -Name Directory -ErrorAction SilentlyContinue) -or
-    ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' -contains $cliDirectory)) {
+if (Test-Path -LiteralPath $commandOwner) {
+    $ownerKey = Get-Item -LiteralPath $commandOwner
+    try {
+        if ($ownerKey.GetValueNames() -contains 'Directory') { throw 'Uninstall retained its command directory registration.' }
+    } finally { $ownerKey.Dispose() }
+}
+if ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' -contains $cliDirectory) {
     throw 'The owned Next command registration survived uninstall.'
 }
 
