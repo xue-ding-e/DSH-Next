@@ -9,6 +9,61 @@ $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 . (Join-Path $PSScriptRoot 'windows-installer-ui.ps1')
 . (Join-Path $PSScriptRoot 'windows-installer-process.ps1')
 [InstallerCapture]::Initialize()
+if (-not ('UninstallSavePicker' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class UninstallSavePicker {
+    const int FileNameEdit = 0x480;
+    delegate bool WindowCallback(IntPtr window, IntPtr state);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, WindowCallback callback, IntPtr state);
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int size);
+
+    public static string Describe(IntPtr window) {
+        return WindowClass(window) + " id=" + GetDlgCtrlID(window);
+    }
+
+    static string WindowClass(IntPtr window) {
+        var text = new StringBuilder(128);
+        GetClassName(window, text, text.Capacity);
+        return text.ToString();
+    }
+
+    public static string ParentChain(IntPtr edit, IntPtr dialog) {
+        var chain = new List<string>();
+        for (IntPtr window = edit; window != IntPtr.Zero && window != dialog; window = GetParent(window)) {
+            chain.Add(Describe(window));
+        }
+        return String.Join(" <- ", chain);
+    }
+
+    public static IntPtr[] VisibleEdits(IntPtr dialog) {
+        var edits = new List<IntPtr>();
+        EnumChildWindows(dialog, delegate(IntPtr window, IntPtr state) {
+            if (IsWindowVisible(window) && IsWindowEnabled(window) && WindowClass(window) == "Edit") edits.Add(window);
+            return true;
+        }, IntPtr.Zero);
+        return edits.ToArray();
+    }
+
+    public static bool IsFileNameControl(IntPtr edit, IntPtr dialog) {
+        if (GetDlgCtrlID(edit) == FileNameEdit) return true;
+        for (IntPtr parent = GetParent(edit); parent != IntPtr.Zero && parent != dialog; parent = GetParent(parent)) {
+            string windowClass = WindowClass(parent);
+            if (windowClass == "ComboBox" || windowClass == "ComboBoxEx32") return true;
+        }
+        return false;
+    }
+}
+'@
+}
 $expected = Get-Content (Join-Path $PSScriptRoot 'expected/windows-uninstall.json') -Raw | ConvertFrom-Json
 $roaming = [Environment]::GetFolderPath('ApplicationData')
 $local = [Environment]::GetFolderPath('LocalApplicationData')
@@ -93,6 +148,47 @@ function Wait-Text([string]$Text) {
         Start-Sleep -Milliseconds 25
     } while ($timer.Elapsed.TotalSeconds -lt 20)
     throw "Missing '$Text': $([InstallerCapture]::VisibleText($process.Id))"
+}
+function Invoke-TaskDialogButton([IntPtr]$Dialog, [int]$ButtonId) {
+    if (-not [InstallerCapture]::PostMessage($Dialog, 0x466, [IntPtr]$ButtonId, [IntPtr]::Zero)) {
+        throw "Could not invoke task dialog button $ButtonId on $Dialog."
+    }
+}
+function Set-SaveReportPath([string]$Caption, [string]$Path) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $defaultNames = @('DeepSeek-Harness-uninstall-report.txt', 'DeepSeek-Harness-uninstall-report')
+    $picker = [IntPtr]::Zero
+    do {
+        $picker = [InstallerCapture]::FindWindowTitle($process.Id, $Caption)
+        if ($picker -ne [IntPtr]::Zero) {
+            $fileNameFields = @(foreach ($edit in [UninstallSavePicker]::VisibleEdits($picker)) {
+                if (-not [UninstallSavePicker]::IsFileNameControl($edit, $picker)) { continue }
+                $defaultName = [InstallerCapture]::ControlText($edit)
+                if ($defaultName -in $defaultNames) { @{ Window = $edit; DefaultName = $defaultName } }
+            })
+            if ($fileNameFields.Count -gt 1) { throw "Multiple filename fields showed the default report name in $([UninstallSavePicker]::Describe($picker))." }
+            if ($fileNameFields.Count -eq 1) {
+                $edit = $fileNameFields[0].Window
+                $defaultName = $fileNameFields[0].DefaultName
+                [void][InstallerCapture]::SendMessage($edit, 0xC, [IntPtr]::Zero, $Path)
+                $actual = [InstallerCapture]::ControlText($edit)
+                $details = "$([UninstallSavePicker]::Describe($picker)), $([UninstallSavePicker]::ParentChain($edit, $picker)), default '$defaultName'"
+                if ($actual -cne $Path) { throw "Save filename was not set. $details. Actual '$actual'." }
+                Write-Output "Confirmed Save As filename in $details."
+                [InstallerCapture]::ClickDialogButton($picker, 1)
+                return
+            }
+        }
+        if ($process.HasExited) { throw "Uninstaller exited while opening Save As: $($process.ExitCode)." }
+        Start-Sleep -Milliseconds 25
+    } while ($timer.Elapsed.TotalSeconds -lt 20)
+    if ($picker -ne [IntPtr]::Zero) {
+        $edits = foreach ($edit in [UninstallSavePicker]::VisibleEdits($picker)) {
+            "$([UninstallSavePicker]::ParentChain($edit, $picker)) = '$([InstallerCapture]::ControlText($edit))'"
+        }
+        throw "Expected Save As default filename '$($defaultNames -join "' or '")' in $([UninstallSavePicker]::Describe($picker)). Visible edits: $($edits -join '; ')"
+    }
+    throw "Save As '$Caption' did not appear. $([InstallerCapture]::VisibleText($process.Id))"
 }
 function Wait-Exit([string]$Mode = 'installation takeover') {
     $workerId = $process.Id
@@ -241,23 +337,9 @@ try {
                 $save = Wait-Text $strings.INSTALLER_UNINSTALL_SAVE
                 $dialog = [InstallerCapture]::TopLevel($save)
                 [void][InstallerCapture]::SaveNative($dialog, (Join-Path $OutputDirectory 'uninstall-residual.png'), $false)
-                [InstallerCapture]::Click($save)
-                $timer = [Diagnostics.Stopwatch]::StartNew()
-                do {
-                    $picker = [InstallerCapture]::FindWindowTitle($process.Id, $strings.INSTALLER_UNINSTALL_SAVE)
-                    if ($timer.Elapsed.TotalSeconds -gt 20) { throw 'Save file picker did not appear' }
-                    Start-Sleep -Milliseconds 25
-                } while ($picker -eq [IntPtr]::Zero)
-                $filename = [InstallerCapture]::FindClass($picker, 'Edit')
-                if ($filename -eq [IntPtr]::Zero) { throw 'Save filename control missing' }
+                Invoke-TaskDialogButton $dialog 1002
                 $savedReport = Join-Path $OutputDirectory ('saved-report-' + [Guid]::NewGuid().ToString('N') + '.txt')
-                while ([InstallerCapture]::ControlText($filename) -ne 'DeepSeek-Harness-uninstall-report.txt') {
-                    if ($timer.Elapsed.TotalSeconds -gt 20) { throw 'Save filename initialization did not finish' }
-                    Start-Sleep -Milliseconds 25
-                }
-                [void][InstallerCapture]::SendMessage($filename, 0xC, [IntPtr]::Zero, $savedReport)
-                if ([InstallerCapture]::ControlText($filename) -ne $savedReport) { throw 'Save filename was not set' }
-                [InstallerCapture]::Click([InstallerCapture]::GetDlgItem($picker, 1))
+                Set-SaveReportPath $strings.INSTALLER_UNINSTALL_SAVE $savedReport
                 # The native picker briefly creates a probe file; the returning report dialog signals the real write is finished.
                 $save = Wait-Text $strings.INSTALLER_UNINSTALL_SAVE
                 $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -266,7 +348,7 @@ try {
                     Start-Sleep -Milliseconds 50
                 }
                 if (-not ([IO.File]::ReadAllText($savedReport).Contains($environmentKey))) { throw 'Saved report omitted registry key' }
-                [void][InstallerCapture]::PostMessage([InstallerCapture]::TopLevel($save), 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+                Invoke-TaskDialogButton ([InstallerCapture]::TopLevel($save)) 8
             }
             $finishedText = $copy.finished
             [void](Wait-Text $finishedText)
@@ -395,10 +477,10 @@ try {
     $process = Start-Process $uninstaller -ArgumentList ('/currentuser _?=' + $installPath) -PassThru
     $welcome = Wait-Text $copy.welcome
     $window = [InstallerCapture]::TopLevel($welcome)
-    [InstallerCapture]::Click([InstallerCapture]::GetDlgItem($window, 1))
+    [InstallerCapture]::ClickDialogButton($window, 1)
     $continue = Wait-Text $strings.INSTALLER_UNINSTALL_CONTINUE
     # TaskDialog common buttons are nested DirectUI controls; use TDM_CLICK_BUTTON with IDCANCEL.
-    if (-not [InstallerCapture]::PostMessage([InstallerCapture]::TopLevel($continue), 0x466, [IntPtr]2, [IntPtr]::Zero)) { throw 'Could not cancel owner dialog' }
+    Invoke-TaskDialogButton ([InstallerCapture]::TopLevel($continue)) 2
     if (-not $process.WaitForExit(30000) -or $process.ExitCode -ne 2) { throw 'Owner dialog cancellation did not stop uninstall' }
     $report = Get-Content (Join-Path $env:TEMP ('DeepSeek-Harness-uninstall-' + $process.Id + '.txt')) -Raw
     if (-not $report.Contains('Removal not confirmed') -or -not $report.Contains($newPath) -or -not $report.Contains($installPath)) { throw 'Cancellation report lacks reason and both paths' }
@@ -407,12 +489,12 @@ try {
     $process = Start-Process $uninstaller -ArgumentList ('/currentuser _?=' + $installPath) -PassThru
     $welcome = Wait-Text $copy.welcome
     $window = [InstallerCapture]::TopLevel($welcome)
-    [InstallerCapture]::Click([InstallerCapture]::GetDlgItem($window, 1))
+    [InstallerCapture]::ClickDialogButton($window, 1)
     $continue = Wait-Text $strings.INSTALLER_UNINSTALL_CONTINUE
     [void][InstallerCapture]::SaveNative([InstallerCapture]::TopLevel($continue), (Join-Path $OutputDirectory 'uninstall-directory-only.png'), $false)
-    [InstallerCapture]::Click($continue)
+    Invoke-TaskDialogButton ([InstallerCapture]::TopLevel($continue)) 1001
     [void](Wait-Text $copy.finished)
-    [InstallerCapture]::Click([InstallerCapture]::GetDlgItem($window, 1))
+    [InstallerCapture]::ClickDialogButton($window, 1)
     Wait-Exit
     if (-not (Test-Path -LiteralPath (Join-Path $newPath ($ProductName + '.exe')))) { throw 'Directory-only removal deleted B' }
     $entry = Get-ItemProperty ('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\' + $RegistryKey)
