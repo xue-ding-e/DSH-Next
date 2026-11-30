@@ -14,7 +14,15 @@ import { createPackagingRun } from './packaging-run.mjs'
 if (process.platform !== 'win32' || process.arch !== 'x64') {
   throw new Error('Installer UI checks require an interactive Windows x64 desktop')
 }
-const execute = promisify(execFile)
+const executeFile = promisify(execFile)
+async function execute(file, args, options) {
+  try {
+    return await executeFile(file, args, options)
+  } catch (error) {
+    if (error?.stdout) process.stdout.write(error.stdout)
+    throw error
+  }
+}
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 const require = createRequire(import.meta.url)
 const { build, Platform, Arch } = require('electron-builder')
@@ -143,12 +151,13 @@ SectionEnd
         beforeBuild: undefined, afterPack: undefined, afterSign: undefined, artifactBuildCompleted: undefined },
     })
     if (process.argv.includes('--compile-only')) continue
+    process.stdout.write(`${language}\n`)
     const result = await execute('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
       join(appRoot, 'tests', uninstallOnly ? 'windows-uninstall-smoke.ps1' : 'windows-installer-smoke.ps1'),
       '-Installer', join(languageOutput, 'installer-test.exe'),
       '-ProductName', productName, '-RegistryKey', guid, '-OutputDirectory', languageOutput,
       '-Language', language, ...uninstallOnly ? ['-PackageName', packageName] : []], childOptions)
-    process.stdout.write(`${language}\n${result.stdout}`)
+    process.stdout.write(result.stdout)
   }
   succeeded = true
 } finally {

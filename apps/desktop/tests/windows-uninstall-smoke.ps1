@@ -154,7 +154,7 @@ function Invoke-TaskDialogButton([IntPtr]$Dialog, [int]$ButtonId) {
         throw "Could not invoke task dialog button $ButtonId on $Dialog."
     }
 }
-function Set-SaveReportPath([string]$Caption, [string]$Path) {
+function Submit-SaveReportPath([string]$Caption, [string]$Path) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $defaultNames = @('DeepSeek-Harness-uninstall-report.txt', 'DeepSeek-Harness-uninstall-report')
     $picker = [IntPtr]::Zero
@@ -170,11 +170,14 @@ function Set-SaveReportPath([string]$Caption, [string]$Path) {
             if ($fileNameFields.Count -eq 1) {
                 $edit = $fileNameFields[0].Window
                 $defaultName = $fileNameFields[0].DefaultName
-                [void][InstallerCapture]::SendMessage($edit, 0xC, [IntPtr]::Zero, $Path)
-                $actual = [InstallerCapture]::ControlText($edit)
                 $details = "$([UninstallSavePicker]::Describe($picker)), $([UninstallSavePicker]::ParentChain($edit, $picker)), default '$defaultName'"
-                if ($actual -cne $Path) { throw "Save filename was not set. $details. Actual '$actual'." }
-                Write-Output "Confirmed Save As filename in $details."
+                Write-Output "Save As target '$Path'. $details."
+                [void][InstallerCapture]::SendMessage($edit, 0xB1, [IntPtr]::Zero, [IntPtr](-1))
+                foreach ($character in $Path.ToCharArray()) {
+                    [void][InstallerCapture]::SendMessage($edit, 0x102, [IntPtr][int]$character, [IntPtr]1)
+                }
+                $actual = [InstallerCapture]::ControlText($edit)
+                if ($actual -cne $Path) { throw "Save As received '$actual' from character input for '$Path'. $details." }
                 [InstallerCapture]::ClickDialogButton($picker, 1)
                 return
             }
@@ -189,6 +192,20 @@ function Set-SaveReportPath([string]$Caption, [string]$Path) {
         throw "Expected Save As default filename '$($defaultNames -join "' or '")' in $([UninstallSavePicker]::Describe($picker)). Visible edits: $($edits -join '; ')"
     }
     throw "Save As '$Caption' did not appear. $([InstallerCapture]::VisibleText($process.Id))"
+}
+function Describe-ReportFiles([string]$Path) {
+    $reportDirectory = Split-Path -Parent $Path
+    $reportStem = [IO.Path]::GetFileNameWithoutExtension($Path)
+    foreach ($directory in @($reportDirectory, $OutputDirectory, [IO.Path]::GetTempPath()) | Select-Object -Unique) {
+        $filters = if ($directory -eq $reportDirectory) { @('*') } else { @("$reportStem*", 'DeepSeek-Harness-uninstall-report*') }
+        $matches = foreach ($filter in $filters) {
+            Get-ChildItem -LiteralPath $directory -File -Filter $filter -ErrorAction SilentlyContinue
+        }
+        $files = @($matches |
+            Select-Object -First 12 | ForEach-Object { "$($_.Name) ($($_.Length) bytes)" })
+        $listing = if ($files) { $files -join ', ' } else { '<no matching files>' }
+        "'$directory' contains $listing"
+    }
 }
 function Wait-Exit([string]$Mode = 'installation takeover') {
     $workerId = $process.Id
@@ -326,7 +343,15 @@ try {
             $uninstallerHash = Get-InstallFileDigest $registeredUninstaller
             $held = [IO.File]::Open($application, 'Open', 'Read', 'Read')
         }
-        $process = Start-Process -FilePath $launchUninstaller -ArgumentList $arguments -PassThru -WindowStyle ($(if ($mode -in @('interactive','save-report')) { 'Normal' } else { 'Hidden' }))
+        $launchOptions = @{}
+        if ($mode -eq 'save-report') {
+            $reportId = [Guid]::NewGuid().ToString('N')
+            $reportDirectory = Join-Path $OutputDirectory "saved-report-$reportId"
+            [void](New-Item -ItemType Directory -Path $reportDirectory)
+            $savedReport = Join-Path $reportDirectory "cleanup-report-$reportId.txt"
+            $launchOptions.WorkingDirectory = $OutputDirectory
+        }
+        $process = Start-Process -FilePath $launchUninstaller -ArgumentList $arguments -PassThru @launchOptions -WindowStyle ($(if ($mode -in @('interactive','save-report')) { 'Normal' } else { 'Hidden' }))
         if ($mode -in @('interactive','save-report')) {
             $welcomeText = $copy.welcome
             $welcome = Wait-Text $welcomeText
@@ -337,17 +362,21 @@ try {
                 $save = Wait-Text $strings.INSTALLER_UNINSTALL_SAVE
                 $dialog = [InstallerCapture]::TopLevel($save)
                 [void][InstallerCapture]::SaveNative($dialog, (Join-Path $OutputDirectory 'uninstall-residual.png'), $false)
-                Invoke-TaskDialogButton $dialog 1002
-                $savedReport = Join-Path $OutputDirectory ('saved-report-' + [Guid]::NewGuid().ToString('N') + '.txt')
-                Set-SaveReportPath $strings.INSTALLER_UNINSTALL_SAVE $savedReport
-                # The native picker briefly creates a probe file; the returning report dialog signals the real write is finished.
-                $save = Wait-Text $strings.INSTALLER_UNINSTALL_SAVE
-                $timer = [Diagnostics.Stopwatch]::StartNew()
-                while (-not (Test-Path -LiteralPath $savedReport)) {
-                    if ($timer.Elapsed.TotalSeconds -gt 20) { throw "Save report did not create file: $([InstallerCapture]::VisibleText($process.Id))" }
-                    Start-Sleep -Milliseconds 50
+                try {
+                    Invoke-TaskDialogButton $dialog 1002
+                    Submit-SaveReportPath $strings.INSTALLER_UNINSTALL_SAVE $savedReport
+                    # The picker can briefly create a probe file. Read only after the Save As attempt has returned.
+                    $save = Wait-Text $strings.INSTALLER_UNINSTALL_SAVE
+                    if (-not (Test-Path -LiteralPath $savedReport -PathType Leaf)) {
+                        throw "Save As returned without creating '$savedReport'. $([InstallerCapture]::VisibleText($process.Id))"
+                    }
+                    if (-not ([IO.File]::ReadAllText($savedReport).Contains($environmentKey))) { throw 'Saved report omitted registry key' }
+                } catch {
+                    Write-Output "Expected saved report '$savedReport'."
+                    Describe-ReportFiles $savedReport
+                    throw
                 }
-                if (-not ([IO.File]::ReadAllText($savedReport).Contains($environmentKey))) { throw 'Saved report omitted registry key' }
+                Write-Output "Verified saved report '$savedReport'."
                 Invoke-TaskDialogButton ([InstallerCapture]::TopLevel($save)) 8
             }
             $finishedText = $copy.finished
