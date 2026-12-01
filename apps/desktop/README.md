@@ -23,6 +23,7 @@ Desktop runs the Harness workspace in a native application. This reference cover
 - [Package](#package)
 - [Windows installer interface](#windows-installer-interface)
 - [Updates](#updates)
+  - [Recover a DSH Next update on Windows](#next-windows-update-recovery)
 - [Low-level development overrides](#low-level-development-overrides)
 - [Known limitations](#known-limitations)
 - [Dev Note](#dev-note)
@@ -298,6 +299,27 @@ The lower-left account row displays localized availability, a spinner with downl
 If task teardown fails after confirmed Host exit, installation is refused and the shell restores the current-version Host before allowing another restart confirmation. Installer launch failure after a clean Host stop uses the same recovery. After the replacement Host authenticates, the shell reloads the existing application URL so the Web page obtains its current port, cookie, and boot injections; page-load failure opens native fatal recovery. An unconfirmed process exit never permits a replacement Host. The downloaded target remains available for retry. A known mandatory policy remains blocking throughout recovery; unsuccessful Host restoration opens the native fatal-recovery dialog.
 
 Confirmed Host exit without successful task teardown displays localized recovery guidance in both ordinary and mandatory update dialogs. A typed preparation cause selects that guidance in each locale; changing translated wording cannot reclassify the failure. “View technical details” is collapsed by default and exposes only exit status, signal, shutdown acknowledgement, and deadline facts, not plugin stderr. Expanding it neither retries nor authorizes installation.
+
+<a id="next-windows-update-recovery"></a>
+
+### Recover a DSH Next update on Windows
+
+If installation fails and DSH Next is still running, choose **Retry installation** in the error dialog and confirm installation again. DSH Next reuses the installer it already verified in this process, even offline. After quitting and reopening DSH Next, connect to the internet and choose **Check for Updates…**. If the release metadata still matches and the local installer passes verification, DSH Next uses it without downloading the installer again.
+
+If a download is interrupted, retry when the connection returns. If you quit and reopen DSH Next first, check for updates and choose **Download update** for the same release. DSH Next resumes when the release still matches the saved bytes and the download server supports resuming the transfer. The retry starts a fresh download if the partial file is unusable or missing, including when an older updater already deleted it.
+
+If an older DSH Next version finished downloading the installer but cannot install it automatically, follow these steps to use the complete cached EXE for a manual update.
+
+1. Open `%LOCALAPPDATA%\dsh-next-desktop-updater\pending` in File Explorer. Find `dsh-next-<version>-win-x64-unsigned.exe` for the intended update and get `SHA256SUMS` from the matching `v<version>` tag. [DSH Next GitHub Releases](https://github.com/xue-ding-e/DSH-Next/releases)
+2. Run the following PowerShell commands. Compare the SHA-256 of the cached EXE with the entry for the same filename in `SHA256SUMS`.
+
+   ```powershell
+   $nextPending = Join-Path $env:LOCALAPPDATA 'dsh-next-desktop-updater\pending'
+   Get-ChildItem -LiteralPath $nextPending -Filter 'dsh-next-*-win-x64-unsigned.exe' -File |
+       Get-FileHash -Algorithm SHA256 | Format-List Hash, Path
+   ```
+
+3. If the hashes match, use **Quit** from DSH Next’s application or tray menu, then run the verified EXE. If the installer asks for a directory, select your existing DSH Next installation directory. Open DSH Next and check the installed version. If the cached EXE is missing or the hash differs, download the installer from that same release and verify its hash before running it.
 
 <a id="local-desktop-settings"></a>
 

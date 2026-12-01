@@ -123,6 +123,12 @@ jobs:
         if: steps.release.outputs.build == 'true'
         run: pnpm --dir apps/desktop run package:next:win:x64 --build-version $env:NEXT_VERSION
 
+      - name: Verify Windows update resumption and installation retry
+        if: steps.release.outputs.build == 'true'
+        run: |
+          $env:ELECTRON_OVERRIDE_DIST_PATH = (Resolve-Path -LiteralPath 'apps/desktop/.desktop-build/targets/win-x64/electron').ProviderPath
+          node ./apps/desktop/scripts/test-update-channels.mjs --retry
+
       - name: Verify session log encoding
         if: steps.release.outputs.build == 'true'
         run: pnpm exec vitest run packages/session/session-persistence-jsonl/tests/zstd.spec.ts

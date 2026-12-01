@@ -89,6 +89,7 @@ const harness = await vi.hoisted(async () => {
   const updateCheck = vi.fn(async (_manual?: boolean): Promise<DesktopUpdateState> => updateState)
   const updateDownload = vi.fn(async (_version: string, _revision?: number): Promise<DesktopUpdateState> => updateState)
   const updateInstall = vi.fn(async (_version: string, _revision?: number): Promise<DesktopUpdateState> => updateState)
+  const updateRetry = { eligible: false, revision: 0 }
   const popup = vi.fn<(options: { window: FakeWindow; x?: number; y?: number; callback?: () => void }) => void>()
   const menuBuilder = vi.fn<(template: MenuItemConstructorOptions[]) => { popup: typeof popup }>(() => ({ popup }))
   const menu = Object.assign(menuBuilder, { buildFromTemplate: menuBuilder, setApplicationMenu: vi.fn() })
@@ -240,7 +241,7 @@ const harness = await vi.hoisted(async () => {
     windows, views, hosts, handlers, app, FakeWindow, FakeView, FakeHost, powerMonitor, nativeTheme, analytics,
     trays, FakeTray, backgroundNotice, shellDialog,
     menu, popup, socketHeaders: vi.fn(), connectWelcome: vi.fn(), removeLegacyHostCookies: vi.fn(async () => {}), hostCookies: {},
-    loginShell, readLoginShell, updateCheck, updateDownload, updateInstall,
+    loginShell, readLoginShell, updateCheck, updateDownload, updateInstall, updateRetry,
     platformDispose,
     platformCloseAndWait,
 
@@ -308,6 +309,8 @@ const harness = await vi.hoisted(async () => {
       publishUpdate = undefined
       feedStateOnSwitch = undefined
       updateState = { phase: 'idle' }
+      updateRetry.eligible = false
+      updateRetry.revision = 0
       updateCheck.mockReset().mockImplementation(async () => updateState)
       loginShell.mockReset().mockImplementation(base => readLoginShell(base))
       updateDownload.mockReset().mockImplementation(async () => updateState)
@@ -405,7 +408,8 @@ vi.mock('../src/update-dialog.ts', () => ({ DesktopUpdateDialog: class {
 } }))
 vi.mock('../src/update-coordinator.ts', () => ({ DesktopUpdateCoordinator: class {
   selectedChannel = 'nightly'
-  revision = 0
+  get revision() { return harness.updateRetry.revision }
+  get canRetryInstall() { return this.nextWindows && harness.updateRetry.eligible }
   configurationFailure: 'startup' | 'cleanup' | undefined
   feedState: (() => {
     readonly configVersion: string
@@ -418,7 +422,7 @@ vi.mock('../src/update-coordinator.ts', () => ({ DesktopUpdateCoordinator: class
       readonly configVersion: string
       readonly unlocked: boolean
       readonly bundledDshVersion?: string
-    }) {
+    }, private readonly nextWindows = false) {
     this.selectedChannel = channel
     this.feedState = feedState
     harness.prepareUpdate = beforeRestart
@@ -429,7 +433,7 @@ vi.mock('../src/update-coordinator.ts', () => ({ DesktopUpdateCoordinator: class
     await persist()
     this.selectedChannel = channel
     this.configurationFailure = undefined
-    this.revision++
+    harness.updateRetry.revision++
     harness.updateState = { phase: 'idle' }
     return 'applied' as const
   }
@@ -1829,6 +1833,83 @@ describe('desktop main startup', () => {
     expect(harness.updateDownload).toHaveBeenCalledExactlyOnceWith(version, 0)
     expect(harness.updateInstall).toHaveBeenCalledExactlyOnceWith(version, 0)
   })
+
+  it.each(['retry', 'later', 'replaced state', 'changed revision', 'ineligible'] as const)(
+    'honors Next installation failure choices for a retained installer (%s)', async (choice) => {
+      configureNext()
+      const version = '0.2.3-alpha.3.20261201.37'
+      const failed = { phase: 'error', version, failedOperation: 'install', message: 'Installer could not start' } satisfies DesktopUpdateState
+      const host = await readyForUpdate()
+      const failureResponse = Promise.withResolvers<{ response: number }>()
+      const confirmationResponse = Promise.withResolvers<{ response: number }>()
+      harness.dialog.showMessageBox.mockImplementationOnce(() => failureResponse.promise)
+        .mockImplementationOnce(() => confirmationResponse.promise)
+      const ready = { phase: 'ready', version } satisfies DesktopUpdateState
+      harness.updateState = ready
+      harness.updateRetry.eligible = true
+      harness.updateRetry.revision = 3
+      harness.updateInstall.mockImplementationOnce(async () => {
+        harness.updateState = failed
+        return harness.publishUpdate(failed)
+      }).mockImplementationOnce(async () => {
+        harness.updateState = { phase: 'installing', version }
+        await harness.prepareUpdate()
+        harness.updateState = ready
+        return harness.publishUpdate(ready)
+      })
+      host.updateTasks.mockResolvedValue(true)
+      const initial = Promise.resolve(invoke(DESKTOP_IPC.updatesOpen, 'app'))
+      const repeated: Promise<unknown>[] = []
+      try {
+        await vi.waitFor(() => expect(harness.dialog.showMessageBox).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          message: en.nextUpdateInstallFailed, detail: en.nextUpdateInstallerRetained, technicalDetails: failed.message,
+          buttons: [en.nextUpdateRetryInstall, en.later], cancelId: 1,
+        })))
+        repeated.push(Promise.resolve(invoke(DESKTOP_IPC.updatesOpen, 'app')))
+        expect(harness.shellDialog.focus).toHaveBeenCalledOnce()
+        expect(harness.updateInstall).toHaveBeenCalledExactlyOnceWith(version, 3)
+        if (choice === 'replaced state') harness.updateState = { ...failed }
+        if (choice === 'changed revision') harness.updateRetry.revision++
+        if (choice === 'ineligible') harness.updateRetry.eligible = false
+        failureResponse.resolve({ response: choice === 'later' ? 1 : 0 })
+        if (choice === 'retry') {
+          await vi.waitFor(() => expect(harness.dialog.showMessageBox).toHaveBeenLastCalledWith(expect.objectContaining({
+            message: en.updateActiveTasks, buttons: [en.updateStopTasks, en.updateLater],
+          })))
+          repeated.push(Promise.resolve(invoke(DESKTOP_IPC.updatesOpen, 'app')))
+          expect(harness.shellDialog.focus).toHaveBeenCalledTimes(2)
+          expect(harness.updateInstall.mock.calls).toEqual([[version, 3], [version, 3]])
+          expect(host.updateTasks.mock.calls).toEqual([['inspect']])
+        }
+      } finally {
+        failureResponse.resolve({ response: 1 })
+        confirmationResponse.resolve({ response: 1 })
+        await Promise.all([initial, ...repeated])
+      }
+      expect(harness.updateInstall).toHaveBeenCalledTimes(choice === 'retry' ? 2 : 1)
+      expect(harness.updateDownload).not.toHaveBeenCalled()
+      expect(host.stop).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['Next without a retained installer', 'Next on macOS', 'official'] as const)(
+    'keeps the acknowledgement-only installation error for %s', async (distribution) => {
+      if (distribution !== 'official') configureNext()
+      if (distribution === 'Next on macOS') vi.stubGlobal('process', { ...process, platform: 'darwin' })
+      await readyForUpdate()
+      harness.dialog.showMessageBox.mockResolvedValueOnce({ response: 0 })
+      const failed = { phase: 'error', version: '1.0.1', failedOperation: 'install', message: 'Installer could not start' } satisfies DesktopUpdateState
+      harness.updateState = failed
+      harness.updateRetry.eligible = distribution !== 'Next without a retained installer'
+      harness.publishUpdate(failed)
+      expect(harness.dialog.showMessageBox).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        message: en.updateInstallFailed, technicalDetails: failed.message,
+      }))
+      expect(harness.dialog.showMessageBox.mock.lastCall?.[0]).not.toHaveProperty('buttons')
+      expect(harness.updateInstall).not.toHaveBeenCalled()
+      expect(harness.updateDownload).not.toHaveBeenCalled()
+    },
+  )
 
   it.each(['stable', 'unsupported'])('keeps the Next package channel when official preferences contain %s', async (channel) => {
     configureNext()

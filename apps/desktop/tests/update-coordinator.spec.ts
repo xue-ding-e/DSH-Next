@@ -1,15 +1,22 @@
 import { EventEmitter } from 'node:events'
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppUpdater } from 'electron-updater'
 import { DESKTOP_HOST_PROTOCOL_VERSION } from '../src/host-protocol.ts'
 import { parseDesktopRelease } from '../src/release.ts'
 import type { DesktopUpdateState } from '../src/ipc.ts'
 import { DesktopUpdatePreparationError } from '../src/update-error.ts'
+import { restoreCachedNsisUpdate } from '../src/updates/electron-updater/ready-cache.ts'
+import { launchCachedNsisUpdate } from '../src/updates/electron-updater/nsis-install.ts'
 import { zh } from '../src/locale.ts'
 
 vi.mock('electron', () => ({ app: { isPackaged: false } }))
 vi.mock('electron-updater', () => ({
   default: { autoUpdater: { autoDownload: true, autoInstallOnAppQuit: true } },
+}))
+vi.mock('../src/updates/electron-updater/ready-cache.ts', () => ({ restoreCachedNsisUpdate: vi.fn() }))
+vi.mock('../src/updates/electron-updater/nsis-install.ts', () => ({
+  launchCachedNsisUpdate: vi.fn(), NSIS_INSTALL_QUIT_FAILED: 'DESKTOP_UPDATE_NSIS_QUIT_FAILED',
 }))
 
 const { DesktopUpdateCoordinator } = await import('../src/update-coordinator.ts')
@@ -47,7 +54,7 @@ describe('desktop release metadata', () => {
 const coordinators: InstanceType<typeof DesktopUpdateCoordinator>[] = []
 afterEach(() => { for (const item of coordinators.splice(0)) item.dispose() })
 
-function fixture(channel = 'nightly', version = '1.1.0-alpha.1', discard?: (updater: AppUpdater) => Promise<void>) {
+function fixture(channel = 'nightly', version = '1.1.0-alpha.1', discard?: (updater: AppUpdater) => Promise<void>, nextWindows = false) {
   const events = new EventEmitter()
   const checkForUpdates = vi.fn(async () => ({
     isUpdateAvailable: true,
@@ -66,7 +73,7 @@ function fixture(channel = 'nightly', version = '1.1.0-alpha.1', discard?: (upda
   const updater = Object.assign(events, { checkForUpdates, downloadUpdate, quitAndInstall }) as unknown as AppUpdater
   const coordinator = new DesktopUpdateCoordinator(
     (state) => { states.push(state); return state },
-    beforeRestart, updater, () => true, () => version, downloadResult, channel, discard,
+    beforeRestart, updater, () => true, () => version, downloadResult, channel, discard, undefined, nextWindows,
   )
   coordinators.push(coordinator)
   return { coordinator, updater, events, states, checkForUpdates, downloadUpdate, quitAndInstall, beforeRestart, downloadResult }
@@ -107,6 +114,65 @@ describe('desktop update coordinator', () => {
     await f.coordinator.install('1.1.0-rc.2')
     f.events.emit('error', new Error('installer could not start'))
     expect(f.coordinator.state).toMatchObject({ phase: 'error', failedOperation: 'install', message: 'installer could not start' })
+  })
+
+  it('offers installation after reopening a verified Next update, and retries a failed handoff without downloading', async () => {
+    vi.mocked(restoreCachedNsisUpdate).mockResolvedValue(true)
+    const f = fixture('rc', '1.0.0', undefined, true)
+    const version = '1.1.0-rc.2'
+    const failedLaunch = Promise.withResolvers<never>()
+    vi.mocked(launchCachedNsisUpdate).mockReturnValueOnce(failedLaunch.promise).mockResolvedValue(undefined)
+    expect(await f.coordinator.check()).toEqual({ phase: 'ready', version })
+    expect(f.beforeRestart).not.toHaveBeenCalled()
+    const pending = f.coordinator.install(version)
+    const duplicate = f.coordinator.install(version)
+    await vi.waitFor(() => expect(launchCachedNsisUpdate).toHaveBeenCalledOnce())
+    failedLaunch.reject(new Error('Windows refused to launch the installer'))
+    expect(await pending).toMatchObject({ phase: 'error', failedOperation: 'install', version })
+    expect(await duplicate).toBe(f.coordinator.state)
+    expect(f.coordinator.canRetryInstall).toBe(true)
+    expect((await f.coordinator.check(true)).failedOperation).toBe('install')
+    const [first, second] = await Promise.all([f.coordinator.install(version), f.coordinator.install(version)])
+    expect(first).toEqual({ phase: 'installing', version })
+    expect(second).toEqual(first)
+    expect(f.coordinator.canRetryInstall).toBe(false)
+    expect(await f.coordinator.install(version)).toEqual(first)
+    expect(f.beforeRestart).toHaveBeenCalledTimes(2)
+    expect(launchCachedNsisUpdate).toHaveBeenCalledTimes(2)
+    expect(f.quitAndInstall).not.toHaveBeenCalled()
+    expect(f.checkForUpdates).toHaveBeenCalledOnce()
+    expect(f.downloadUpdate).not.toHaveBeenCalled()
+  })
+
+  it('requires a new download approval if a previously ready installer disappears before retry', async () => {
+    vi.mocked(restoreCachedNsisUpdate).mockResolvedValueOnce(true).mockResolvedValue(false)
+    const f = fixture('rc', '1.0.0', undefined, true)
+    const version = '1.1.0-rc.2'
+    expect((await f.coordinator.check()).phase).toBe('ready')
+    expect(await f.coordinator.install(version)).toMatchObject({ phase: 'error', failedOperation: 'download', version })
+    expect(f.coordinator.canRetryInstall).toBe(false)
+    await expect(f.coordinator.install(version)).rejects.toThrow('not ready')
+    expect(f.beforeRestart).not.toHaveBeenCalled()
+    expect(f.quitAndInstall).not.toHaveBeenCalled()
+    expect(f.downloadUpdate).not.toHaveBeenCalled()
+    expect((await f.coordinator.download(version)).phase).toBe('ready')
+    expect(f.downloadUpdate).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a running Next installer in charge if Electron shutdown cannot finish', async () => {
+    vi.mocked(restoreCachedNsisUpdate).mockResolvedValue(true)
+    vi.mocked(launchCachedNsisUpdate).mockRejectedValueOnce(new HarnessError('Windows installer already started',
+      'DESKTOP_UPDATE_NSIS_QUIT_FAILED'))
+    const f = fixture('rc', '1.0.0', undefined, true)
+    const version = '1.1.0-rc.2'
+    await f.coordinator.check()
+    const error = await f.coordinator.install(version)
+    expect(error).toMatchObject({ phase: 'error', failedOperation: 'install' })
+    expect(f.coordinator.nsisInstallStarted).toBe(true)
+    expect(f.coordinator.canRetryInstall).toBe(false)
+    expect(await f.coordinator.install(version)).toBe(error)
+    expect(f.beforeRestart).toHaveBeenCalledOnce()
+    expect(f.downloadUpdate).not.toHaveBeenCalled()
   })
 
   it('waits for platform preparation after its downloaded event and rejects stale download approval', async () => {

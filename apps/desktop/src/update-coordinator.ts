@@ -2,8 +2,10 @@
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import { app } from 'electron'
 import electronUpdater, { type AppUpdater, type ProgressInfo, type UpdateInfo, type UpdateCheckResult } from 'electron-updater'
+import { getFileList } from 'electron-updater/out/providers/Provider.js'
 import { gt, valid } from 'semver'
 import type { DesktopUpdateState } from './ipc.ts'
 import { DesktopUpdateHttpExecutor } from './updates/electron-updater/http-executor.ts'
@@ -14,13 +16,15 @@ import { isDesktopUpdateChannel } from './settings-file.ts'
 import type { DesktopUpdateConfigVersion } from './update-settings.ts'
 import { selectUpdateChannel } from './updates/electron-updater/channel.ts'
 import { discardDesktopUpdate } from './updates/electron-updater/discard.ts'
+import { restoreCachedNsisUpdate } from './updates/electron-updater/ready-cache.ts'
+import { launchCachedNsisUpdate, NSIS_INSTALL_QUIT_FAILED } from './updates/electron-updater/nsis-install.ts'
 
 const { autoUpdater } = electronUpdater
 
 /** Owns one updater target until its download and installation settle. */
 export class DesktopUpdateCoordinator {
   private current: DesktopUpdateState = { phase: 'idle' }
-  private release: { kind: 'none' } | { kind: 'checked' | 'downloaded' | 'handed-off'; version: string } = { kind: 'none' }
+  private release: { kind: 'none' } | { kind: 'checked' | 'downloaded' | 'handed-off'; info: UpdateInfo } = { kind: 'none' }
   private disposed = false
   private generation = 0
   private switching = 0
@@ -39,8 +43,9 @@ export class DesktopUpdateCoordinator {
   }
 
   private readonly onDownloaded = (info: UpdateInfo): void => {
-    if (this.downloadGeneration !== this.generation || this.downloadOperation === undefined || info.version !== this.candidate) return
-    this.release = { kind: 'downloaded', version: info.version }
+    if (this.downloadGeneration !== this.generation || this.downloadOperation === undefined
+      || this.release.kind !== 'checked' || info.version !== this.release.info.version) return
+    this.release = { kind: 'downloaded', info: this.release.info }
   }
 
   private readonly onError = (error: Error): void => {
@@ -60,6 +65,7 @@ export class DesktopUpdateCoordinator {
    * @param channel - Initial runtime channel; omitted test/local callers retain nightly.
    * @param discard - Clears settled library targets and platform resources before another channel is used.
    * @param feedState - Enables the official generic provider and samples metadata for its feed headers.
+   * @param nextWindows - The Next Windows distribution uses a single NSIS installer per release.
    */
   constructor(
     private readonly publish: (state: DesktopUpdateState) => DesktopUpdateState,
@@ -75,14 +81,20 @@ export class DesktopUpdateCoordinator {
       readonly unlocked: boolean
       readonly bundledDshVersion?: string
     },
+    private readonly nextWindows = false,
   ) {
-    if (updater === autoUpdater) {
+    if (updater === autoUpdater || nextWindows) {
       // electron-updater omits this internal transport property from its public declarations.
       // Real-Electron qualification exercises the pinned dependency integration.
       const transportOwner = updater as AppUpdater & { httpExecutor: DesktopUpdateHttpExecutor }
       transportOwner.httpExecutor = new DesktopUpdateHttpExecutor(
         Number(process.env.DSH_DESKTOP_UPDATE_HTTP_IDLE_TIMEOUT_MS ?? 60_000),
         (authInfo, callback) => { updater.emit('login', authInfo, callback) },
+        nextWindows ? {
+          getVersion: () => this.candidate,
+          getSize: sha512 => this.release.kind === 'none' ? undefined
+            : getFileList(this.release.info).find(file => file.sha512 === sha512)?.size,
+        } : undefined,
       )
       if (feedState !== undefined) installDesktopUpdateProvider(updater, () => {
         if (!isDesktopUpdateChannel(this.channel)) throw new Error('desktop update: unsupported official channel')
@@ -97,6 +109,10 @@ export class DesktopUpdateCoordinator {
         }
       })
     }
+    if (nextWindows) {
+      this.updater.disableDifferentialDownload = true
+      this.updater.disableWebInstaller = true
+    }
     this.updater.autoDownload = false
     this.updater.autoInstallOnAppQuit = false
     selectUpdateChannel(this.updater, channel)
@@ -107,6 +123,15 @@ export class DesktopUpdateCoordinator {
 
   /** Latest observable state; complete download identity remains main-process-owned. */
   get state(): DesktopUpdateState { return this.current }
+
+  /** Whether the failed Next Windows installation can be retried from its prepared installer. */
+  get canRetryInstall(): boolean {
+    return this.nextWindows && this.release.kind === 'downloaded' && this.current.phase === 'error'
+      && this.current.failedOperation === 'install' && !this.disposed && this.switching === 0
+  }
+
+  /** Windows has started the Next installer or elevation helper; it now owns the update. */
+  get nsisInstallStarted(): boolean { return this.nextWindows && this.release.kind === 'handed-off' }
 
   /** Reason ordinary updates are suspended, independently of the last operation result. */
   get configurationFailure(): 'startup' | 'cleanup' | undefined { return this.configurationError }
@@ -203,8 +228,10 @@ export class DesktopUpdateCoordinator {
       await this.checkOperation
       if (generation !== this.generation) return this.current
       this.assertLive()
-      if (this.candidate === undefined) throw new Error('desktop update: no checked update is available')
-      if (version !== this.candidate) throw new Error('desktop update: download confirmation is stale')
+      if (this.release.kind === 'none') throw new Error('desktop update: no checked update is available')
+      if (version !== this.release.info.version) throw new Error('desktop update: download confirmation is stale')
+      if (this.downloaded) return this.current
+      const info = this.release.info
       this.setState({ phase: 'downloading', version, percent: 0 })
       try {
         await this.updater.downloadUpdate(this.cancellation)
@@ -214,7 +241,7 @@ export class DesktopUpdateCoordinator {
         return this.setState({ phase: 'ready', version })
       } catch (error) {
         if (generation !== this.generation || this.disposed) return this.current
-        this.release = { kind: 'checked', version }
+        this.release = { kind: 'checked', info }
         this.downloadResult?.(false, error instanceof DesktopUpdatePreparationError ? error.kind : 'download_failed')
         return this.setState(this.failure(error, 'download'))
       }
@@ -232,16 +259,43 @@ export class DesktopUpdateCoordinator {
     this.assertLive()
     if (revision !== this.generation) return this.current
     if (this.configurationError !== undefined || this.switching > 0) throw new Error('desktop update: channel selection is not ready')
-    if (!this.downloaded || this.downloadOperation !== undefined || version !== this.candidate) throw new Error('desktop update: confirmed target is not ready')
+    if (this.release.kind === 'none' || this.release.kind === 'checked' || this.downloadOperation !== undefined
+      || version !== this.release.info.version) throw new Error('desktop update: confirmed target is not ready')
+    if (this.release.kind === 'handed-off' && (this.nextWindows || this.current.phase === 'installing')) return this.current
+    const info = this.release.info
     this.installOperation ??= Promise.resolve().then(async () => {
+      if (this.nextWindows) {
+        try {
+          if (!await restoreCachedNsisUpdate(this.updater, info)) {
+            this.release = { kind: 'checked', info }
+            return this.setState(this.failure(new HarnessError('The cached installer is missing or does not match this release. Download the update again.',
+              'DESKTOP_UPDATE_CACHE_MISS'), 'download'))
+          }
+        } catch (error) {
+          if (error instanceof HarnessError && error.code === 'DESKTOP_UPDATE_CACHE_INVALID_SIGNATURE') {
+            this.release = { kind: 'checked', info }
+            return this.setState(this.failure(error, 'download'))
+          }
+          return this.setState(this.failure(error, 'install'))
+        }
+        this.assertLive()
+      }
       this.setState({ phase: 'installing', version })
       try {
         if (!await this.beforeRestart()) return this.setState({ phase: 'ready', version })
         this.assertLive()
-        this.release = { kind: 'handed-off', version }
-        this.updater.quitAndInstall(true, true)
+        if (this.nextWindows) {
+          await launchCachedNsisUpdate(this.updater)
+          this.release = { kind: 'handed-off', info }
+        } else {
+          this.release = { kind: 'handed-off', info }
+          this.updater.quitAndInstall(true, true)
+        }
         return this.current
       } catch (error) {
+        if (error instanceof HarnessError && error.code === NSIS_INSTALL_QUIT_FAILED) {
+          this.release = { kind: 'handed-off', info }
+        }
         if (this.current.phase === 'error' && this.current.failedOperation === 'install') return this.current
         return this.setState(this.failure(error, 'install'))
       }
@@ -259,7 +313,7 @@ export class DesktopUpdateCoordinator {
       .then(() => { this.updater.off('error', this.onError) })
   }
 
-  private get candidate(): string | undefined { return this.release.kind === 'none' ? undefined : this.release.version }
+  private get candidate(): string | undefined { return this.release.kind === 'none' ? undefined : this.release.info.version }
 
   private get downloaded(): boolean { return this.release.kind === 'downloaded' || this.release.kind === 'handed-off' }
 
@@ -301,9 +355,19 @@ export class DesktopUpdateCoordinator {
       const version = result.updateInfo.version
       if (valid(version) === null) throw new Error('desktop update: feed version is invalid')
       if (this.channel === 'latest' && version.includes('-')) throw new Error('desktop update: latest feed contains a prerelease')
-      this.release = result.isUpdateAvailable && gt(version, this.currentVersion())
-        ? { kind: 'checked', version } : { kind: 'none' }
-      return this.setState(this.candidate === undefined ? { phase: 'idle' } : { phase: 'available', version })
+      if (!result.isUpdateAvailable || !gt(version, this.currentVersion())) {
+        this.release = { kind: 'none' }
+        return this.setState({ phase: 'idle' })
+      }
+      const info = result.updateInfo
+      this.release = { kind: 'checked', info }
+      if (this.nextWindows && await restoreCachedNsisUpdate(this.updater, info)) {
+        if (generation !== this.generation || this.disposed) return this.current
+        this.release = { kind: 'downloaded', info }
+        return this.setState({ phase: 'ready', version })
+      }
+      if (generation !== this.generation || this.disposed) return this.current
+      return this.setState({ phase: 'available', version })
     } catch (error) {
       if (generation !== this.generation || this.disposed) return this.current
       return this.failure(error, 'check')

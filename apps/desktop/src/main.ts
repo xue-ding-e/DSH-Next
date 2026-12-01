@@ -684,14 +684,33 @@ async function main(): Promise<void> {
   })
 
   const updateErrors = new WeakMap<DesktopUpdateState, Promise<void>>()
+  let retryInstallPrompt: Promise<void> | undefined
   const showUpdateFailure = (state: DesktopUpdateState): Promise<void> => {
     if (state.phase !== 'error') return Promise.resolve()
     if (isMandatory()) { mandatoryUI?.sync(); return Promise.resolve() }
     let shown = updateErrors.get(state)
     if (shown === undefined) {
-      shown = ordinaryMessageBox({ type: 'error', title: locale.messages.updateFailedTitle,
-        message: desktopUpdateErrorSummary(state, locale.messages),
-        technicalDetails: state.technicalDetails ?? state.message ?? '' }).then(() => {})
+      const { messages } = locale
+      const revision = updates.revision
+      const version = state.version
+      const canRetry = version !== undefined && updates.state === state && updates.canRetryInstall
+      shown = ordinaryMessageBox({ type: 'error', title: messages.updateFailedTitle,
+        message: canRetry && state.preparationFailure === undefined
+          ? messages.nextUpdateInstallFailed : desktopUpdateErrorSummary(state, messages),
+        technicalDetails: state.technicalDetails ?? state.message ?? '',
+        ...(canRetry ? {
+          detail: messages.nextUpdateInstallerRetained,
+          buttons: [messages.nextUpdateRetryInstall, messages.later],
+          cancelId: 1,
+        } : {}),
+      }).then(async ({ response }) => {
+        if (!canRetry || response !== 0 || quitting || isMandatory()
+          || updates.state !== state || updates.revision !== revision || !updates.canRetryInstall) return
+        await updates.install(version, revision)
+      }).finally(() => {
+        if (retryInstallPrompt === shown) retryInstallPrompt = undefined
+      })
+      if (canRetry) retryInstallPrompt = shown
       updateErrors.set(state, shown)
     }
     return shown
@@ -704,6 +723,11 @@ async function main(): Promise<void> {
       window.webContents.send(DESKTOP_IPC.updatesPresentation, updatePresentation(state))
     }
     if (state.phase === 'error' && state.failedOperation !== 'check' && state.failedOperation !== 'configuration') {
+      if (state.failedOperation === 'install' && updates.nsisInstallStarted) {
+        // Reopening Host files while the running installer replaces them would block installation.
+        void showUpdateFailure(state).catch((error: unknown) => { console.error(error) })
+        return state
+      }
       if (state.failedOperation === 'install' && fileDragStopped && !quitting) {
         fileDragCleanups.add(installFileDrag())
         fileDragStopped = false
@@ -841,6 +865,7 @@ async function main(): Promise<void> {
     nextDistribution === undefined
       ? () => ({ configVersion, unlocked: channelState?.unlocked ?? false, bundledDshVersion: readBundledDshVersion() })
       : undefined,
+    process.platform === 'win32' && nextDistribution !== undefined,
   )
 
   if (initialChannel?.kind === 'error') updates.suspendConfiguration(initialChannel.error.path)
@@ -1130,6 +1155,10 @@ async function main(): Promise<void> {
   const openUpdatePrompt = (manual = false): Promise<void> => {
     if (channelState?.error !== undefined) {
       return showConfigurationError()
+    }
+    if (!isMandatory() && retryInstallPrompt !== undefined) {
+      updateDialog.focus()
+      return Promise.resolve()
     }
     if (authenticationOperation !== undefined) {
       policyAuth?.focus(); updateDialog.focus()

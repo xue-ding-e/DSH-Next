@@ -23,6 +23,7 @@ Desktop 在原生应用中运行 Harness 工作区。本参考文档说明应用
 - [打包](#package)
 - [Windows 安装界面](#windows-installer-interface)
 - [更新](#updates)
+  - [恢复 Windows 上的 DSH Next 更新](#next-windows-update-recovery)
 - [底层开发覆盖项](#low-level-development-overrides)
 - [已知限制](#known-limitations)
 - [开发备注](#dev-note)
@@ -298,6 +299,27 @@ macOS 在安装准备阶段等待产品主窗口退出全屏，再显示重启�
 若任务收尾失败但已确认 Host 退出，安装会被拒绝，壳会在允许再次确认重启前恢复当前版本的 Host。Host 正常停止后的安装器启动失败使用同一恢复路径。替代 Host 启动并完成认证后，壳重新加载原有应用地址，让 Web 页面获取当前端口、Cookie 和启动注入数据；页面加载失败时打开原生致命故障恢复弹窗。未确认进程退出时，绝不允许启动替代 Host。已下载目标保留以供重试。已知强更策略在恢复过程中继续阻塞；Host 恢复失败打开原生致命故障恢复弹窗。
 
 已确认 Host 退出但任务未成功收尾时，常规与强更弹窗均展示本地化恢复提示。两种语言都根据类型化的准备失败原因选择提示，翻译文案变化不会改变失败分类。“查看技术详情”默认折叠，仅展示退出状态、信号、关闭确认和截止时间事实，不展示插件 stderr。展开详情既不重试，也不授权安装。
+
+<a id="next-windows-update-recovery"></a>
+
+### 恢复 Windows 上的 DSH Next 更新
+
+安装失败后，如果 DSH Next 仍在运行，在错误弹窗中选择**重试安装**并再次确认安装。DSH Next 会使用当前进程已经校验的安装包，离线也能重试。退出并重新打开 DSH Next 后，联网选择**检查更新…**。如果发布元数据仍然匹配且本地安装包通过校验，DSH Next 会直接使用该安装包，无需重新下载。
+
+下载中断后，等网络恢复再重试。如果已退出并重新打开 DSH Next，请检查更新，再为同一个发行版选择**下载更新**。如果发布信息仍与已保存的字节匹配，且下载服务器支持续传，DSH Next 会从断点继续下载。部分下载文件不可用或缺失时，重试会从头下载，包括旧版更新器已删掉临时文件的情况。
+
+如果旧版 DSH Next 已完成下载，但无法自动安装，可以按以下步骤使用缓存中完整的 EXE 手动更新。
+
+1. 在文件资源管理器中打开 `%LOCALAPPDATA%\dsh-next-desktop-updater\pending`。找到目标更新的 `dsh-next-<version>-win-x64-unsigned.exe`，并从对应的 `v<version>` 标签获取 `SHA256SUMS`。[DSH Next GitHub Releases](https://github.com/xue-ding-e/DSH-Next/releases)
+2. 运行以下 PowerShell 命令，将缓存 EXE 的 SHA-256 与 `SHA256SUMS` 中同一文件名的条目核对。
+
+   ```powershell
+   $nextPending = Join-Path $env:LOCALAPPDATA 'dsh-next-desktop-updater\pending'
+   Get-ChildItem -LiteralPath $nextPending -Filter 'dsh-next-*-win-x64-unsigned.exe' -File |
+       Get-FileHash -Algorithm SHA256 | Format-List Hash, Path
+   ```
+
+3. 哈希一致时，在 DSH Next 的应用菜单或托盘菜单中选择**退出**，再运行已校验的 EXE。如果安装器要求选择目录，使用现有的 DSH Next 安装目录。打开 DSH Next 并检查已安装的版本。如果找不到缓存 EXE 或哈希不同，从同一发行版下载安装包，校验哈希后再运行。
 
 <a id="local-desktop-settings"></a>
 
