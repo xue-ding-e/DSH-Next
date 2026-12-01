@@ -8,18 +8,18 @@ import { recordVerifiedVersions } from '../tests/updates/electron-updater/versio
 
 if (!['win32', 'darwin'].includes(process.platform)) throw new Error('Qualification requires Windows or macOS')
 const [mode, ...extra] = process.argv.slice(2)
-if (extra.length !== 0 || ![undefined, '--record', '--retry'].includes(mode)) {
-  throw new Error('Usage: test-update-channels.mjs [--record | --retry]')
+if (extra.length !== 0 || ![undefined, '--record', '--retry', '--packaged-retry'].includes(mode)) {
+  throw new Error('Usage: test-update-channels.mjs [--record | --retry | --packaged-retry]')
 }
-if (mode === '--retry' && process.platform !== 'win32') throw new Error('NSIS retry qualification requires Windows')
+if ((mode === '--retry' || mode === '--packaged-retry') && process.platform !== 'win32') throw new Error('NSIS retry qualification requires Windows')
 
-const { default: electron } = await import('electron')
 const root = await mkdtemp(join(tmpdir(), 'desktop-updater-'))
 const userData = join(root, 'electron')
 const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
   !/KEY|SECRET|TOKEN|PASSWORD|^NODE_OPTIONS$|^ELECTRON_RUN_AS_NODE$/iu.test(name)))
 
 async function run(fixture, args = []) {
+  const { default: electron } = await import('electron')
   const label = args[0] ?? 'channels'
   const child = spawn(electron, [
     fileURLToPath(new URL(fixture, import.meta.url)), ...args, '--user-data-dir=' + userData,
@@ -44,9 +44,15 @@ async function run(fixture, args = []) {
 
 try {
   await mkdir(userData)
-  if (mode === '--retry') {
+  if (mode === '--retry' || mode === '--packaged-retry') {
     const { qualifyWindowsUpdaterRetry } = await import('../tests/updates/electron-updater/retry-qualification.mjs')
-    await qualifyWindowsUpdaterRetry(root, args => run('../tests/fixtures/updater-retry.mjs', args))
+    if (mode === '--packaged-retry') {
+      const { packagedRetryBuild, qualifyPackagedRetry } = await import('../tests/updates/electron-updater/packaged-retry-qualification.mjs')
+      const build = packagedRetryBuild()
+      await qualifyWindowsUpdaterRetry(root, () => qualifyPackagedRetry(root, build.version), build)
+    } else {
+      await qualifyWindowsUpdaterRetry(root, args => run('../tests/fixtures/updater-retry.mjs', args))
+    }
   } else {
     await run('../tests/updates/electron-updater/qualification.mjs')
     if (mode === '--record') await recordVerifiedVersions()

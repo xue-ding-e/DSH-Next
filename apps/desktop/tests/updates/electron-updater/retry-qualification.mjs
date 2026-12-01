@@ -9,25 +9,30 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 const INSTALLED_VERSION = '1.0.0-rc.1'
 const UPDATE_VERSION = '1.0.0-rc.2'
-const INSTALLER = '/dsh-next-' + UPDATE_VERSION + '-win-x64-unsigned.exe'
 const CACHE_NAME = 'cache'
 const PREFIX_BYTES = 1024 * 1024
 const PAYLOAD = Buffer.concat([Buffer.alloc(PREFIX_BYTES, 0x51), Buffer.alloc(PREFIX_BYTES, 0xa7)])
 const SHA512 = createHash('sha512').update(PAYLOAD).digest('base64')
-const MANIFEST = Buffer.from(JSON.stringify({
-  version: UPDATE_VERSION,
-  files: [{ url: INSTALLER.slice(1), size: PAYLOAD.length, sha512: SHA512 }],
-  path: INSTALLER.slice(1),
-  sha512: SHA512,
-}))
 
 /**
  * Exercise a real interrupted response and test that recovery transfers only the missing bytes.
  * @param {string} directory - Private root shared by this run's Electron children.
  * @param {(args: string[]) => Promise<void>} run - Launches the fixture and waits for Electron to exit.
+ * @param {{ version: string, channel: string }} [packaged] - Current release identity for the packaged launch scenario.
  * @returns {Promise<void>} Resolves after every scenario has verified its state and HTTP traffic.
  */
-export async function qualifyWindowsUpdaterRetry(directory, run) {
+export async function qualifyWindowsUpdaterRetry(directory, run, packaged) {
+  const installedVersion = packaged?.version ?? INSTALLED_VERSION
+  const channel = packaged?.channel ?? 'rc'
+  const nextMajor = Number(installedVersion.split('.')[0]) + 1
+  const updateVersion = packaged ? nextMajor + '.0.0' + (channel === 'latest' ? '' : '-' + channel + '.1') : UPDATE_VERSION
+  const installer = '/dsh-next-' + updateVersion + '-win-x64-unsigned.exe'
+  const manifest = Buffer.from(JSON.stringify({
+    version: updateVersion,
+    files: [{ url: installer.slice(1), size: PAYLOAD.length, sha512: SHA512 }],
+    path: installer.slice(1),
+    sha512: SHA512,
+  }))
   const requests = []
   const partialDirectory = join(directory, CACHE_NAME, 'next-resume')
   let scenario
@@ -57,13 +62,13 @@ export async function qualifyWindowsUpdaterRetry(directory, run) {
     const record = { path, method: request.method, range, status: 404, contentRange: null, bytes: 0 }
     requests.push(record)
     response.setHeader('Cache-Control', 'no-store')
-    if (path === '/rc.yml' || path === '/latest.yml') {
+    if (path === '/' + channel + '.yml' || path === '/latest.yml') {
       record.status = 200
-      response.writeHead(200, { 'Content-Type': 'application/yaml', 'Content-Length': MANIFEST.length })
-      response.end(MANIFEST, () => { record.bytes = MANIFEST.length })
+      response.writeHead(200, { 'Content-Type': 'application/yaml', 'Content-Length': manifest.length })
+      response.end(manifest, () => { record.bytes = manifest.length })
       return
     }
-    if (path !== INSTALLER || request.method !== 'GET') {
+    if (path !== installer || request.method !== 'GET') {
       response.writeHead(record.status).end()
       return
     }
@@ -112,24 +117,28 @@ export async function qualifyWindowsUpdaterRetry(directory, run) {
   try {
     await writeFile(join(directory, 'app-update.yml'), JSON.stringify({
       provider: 'generic', url: 'http://127.0.0.1:' + server.address().port + '/',
-      channel: 'rc', updaterCacheDirName: CACHE_NAME,
+      channel, updaterCacheDirName: CACHE_NAME,
     }))
     async function qualify(name, expectedInstallers) {
       scenario = name
       const before = requests.length
       try {
-        await run([name, INSTALLED_VERSION, UPDATE_VERSION, SHA512])
+        await run([name, installedVersion, updateVersion, SHA512])
       } finally {
         console.log('UPDATE_RETRY_HTTP ' + JSON.stringify({ scenario: name, requests: requests.slice(before) }))
       }
       const observed = requests.slice(before)
       const metadata = observed.filter(record => record.path.endsWith('.yml'))
-      assert.ok(metadata.length > 0 && metadata.every(record => record.status === 200 && record.bytes === MANIFEST.length))
-      const installers = observed.filter(record => record.path === INSTALLER)
+      assert.ok(metadata.length > 0 && metadata.every(record => record.status === 200 && record.bytes === manifest.length))
+      const installers = observed.filter(record => record.path === installer)
       assert.deepEqual(installers.map(({ method, status, contentRange, bytes }) => ({ method, status, contentRange, bytes })), expectedInstallers, name)
       return installers
     }
 
+    if (packaged) {
+      await qualify('packaged', [{ method: 'GET', status: 200, contentRange: null, bytes: PAYLOAD.length }])
+      return
+    }
     await qualify('empty-cache', [])
     const [interrupted] = await qualify('interrupt', [
       { method: 'GET', status: 200, contentRange: null, bytes: PREFIX_BYTES },
