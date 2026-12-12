@@ -21,6 +21,7 @@ const mailboxPackages = [
   'packages/interaction/session-mailbox',
 ]
 const lockfile = 'pnpm-lock.yaml'
+const maintenanceSkill = '.agents/skills/dsh-next-upstream-sync/SKILL.md'
 const guarded = 'name: Official only\njobs:\n  example:\n    if: github.repository == "deepseek-ai/deepseek-harness"\n    runs-on: ubuntu-24.04\n'
 
 function put(root, path, contents) {
@@ -131,6 +132,12 @@ function fixture(t) {
   return { directory, origin, upstream, community, official, base, head, env, git, gitProbe, commit,
     node, nodeProbe, prepare, publishArgs, worker, advance, tip }
 }
+
+test('project instructions link to the upstream maintenance skill in this checkout', () => {
+  const root = dirname(dirname(script))
+  assert.ok(readFileSync(join(root, 'AGENTS.md'), 'utf8').includes('](' + maintenanceSkill + ')'))
+  assert.match(readFileSync(join(root, maintenanceSkill), 'utf8'), /^name: dsh-next-upstream-sync\r?$/m)
+})
 
 test('three linear rounds retain community packages, importers, and active guards', t => {
   const f = fixture(t)
@@ -255,6 +262,15 @@ test('conflict recovery restores all stages and keeps the staged human resolutio
   assert.equal(f.git(worktree, 'show', finished.candidate + ':' + cursor), target)
   assert.equal(f.git(worktree, 'show', finished.candidate + ':shared.txt').split('\n')[1], 'human integrated both')
   assert.equal(f.tip(), communityHead)
+
+  f.git(worktree, 'push', f.origin, finished.candidate + ':refs/heads/main')
+  put(f.official, 'feature.txt', 'new upstream feature\n')
+  f.advance('Add a feature after the resolved release')
+  const next = f.prepare(planner, 'after-resolution')
+  assert.equal(next.status, 'ready')
+  assert.equal(JSON.parse(readFileSync(next.report, 'utf8')).base, target)
+  assert.equal(f.git(planner, 'show', next.candidate + ':shared.txt').split('\n')[1], 'human integrated both')
+  assert.equal(f.git(planner, 'show', next.candidate + ':feature.txt'), 'new upstream feature')
 })
 
 test('upstream changes to an existing guard or Next trust path require review', t => {
@@ -262,6 +278,7 @@ test('upstream changes to an existing guard or Next trust path require review', 
   put(f.official, active + 'official-only.yml', guarded.replace('deepseek-ai/deepseek-harness', 'xue-ding-e/DSH-Next'))
   put(f.official, active + 'next-release.yml', 'name: Colliding community workflow\n')
   put(f.official, 'scripts/next-upstream-sync.mjs', 'upstream collision\n')
+  put(f.official, maintenanceSkill, 'official changes to the community procedure\n')
   put(f.official, 'apps/desktop/scripts/next-github-release.ps1', 'official release helper\n')
   f.advance('Change a guard and add trust path collisions')
   const planner = f.worker('planner')
@@ -270,6 +287,7 @@ test('upstream changes to an existing guard or Next trust path require review', 
   const report = JSON.parse(readFileSync(proposal.report, 'utf8'))
   assert.ok(report.reasons.some(reason => reason.includes('Official repository guard changed')))
   assert.ok(report.reasons.some(reason => reason.includes('upstream-sync.mjs')))
+  assert.ok(report.reasons.some(reason => reason.includes(maintenanceSkill)))
   assert.ok(report.reasons.some(reason => reason.includes('next-release.yml')))
   assert.ok(report.reasons.some(reason => reason.includes('next-github-release.ps1')))
   assert.equal(f.git(planner, 'show', proposal.candidate + ':' + active + 'official-only.yml'), guarded.trimEnd())

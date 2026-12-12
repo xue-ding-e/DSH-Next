@@ -158,6 +158,7 @@ function changedPaths(before, after, ...paths) {
 
 function nextTrustPath(path) {
   return path === CURSOR
+    || /^\.agents\/skills\/dsh-next-upstream-sync(?:\/|$)/i.test(path)
     || /^\.github\/(?:workflows|validation|actions)\/next-/i.test(path)
     || /^scripts\/next-upstream-sync(?:[./-]|$)/i.test(path)
     || /^apps\/desktop\/scripts\/next-github-release\.ps1$/i.test(path)

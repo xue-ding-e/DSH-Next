@@ -2,6 +2,8 @@
 
 All-plugin Cordis harness. Read [docs/architecture.md](docs/architecture.md) before changing `packages/`; follow [docs/AGENTS.md](docs/AGENTS.md) for documentation.
 
+**DSH-Next** 检查官方更新、处理上游冲突和发布时，执行[项目上游维护规则](.agents/skills/dsh-next-upstream-sync/SKILL.md)。
+
 ## Pre-stable APIs and released Session data
 
 Update all consumers of pre-stable APIs. Acknowledge [persistence-type changes](docs/cookbook/reviewing-persistence-type-changes.md) and follow the [Session release record](docs/session-format-status.md). [Adjacent migrations](.agents/notes/implemented/architecture/2026-08-31-released-session-format-migrations.md) add version-named successors. Never move, overwrite, or delete committed generations. Predecessors offer neither fallback nor downgrade. SQLite uses monotonic `SCHEMA_VERSION`.

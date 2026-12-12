@@ -4,11 +4,11 @@
 
 DSH-Next 是基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 独立维护的社区源码仓库，并非 DeepSeek 官方发行版，与 DeepSeek 无隶属关系，也未获得其背书。
 
-`main` 每周集成 DeepSeek Harness 官方 `master`。工作流以 `.github/next-upstream-base` 中记录的上游 SHA 为基准，对当前社区 `main` 和固定的官方目标提交做三方集成。验证通过后，工作流以一个单父提交推进 `main`，记录新的上游 SHA，并为该提交触发 Windows 发布。[每周同步工作流](.github/workflows/next-upstream-sync.yml)
+工作流每周尝试将 DeepSeek Harness 官方 `master` 集成到 `main`。工作流以 `.github/next-upstream-base` 中记录的上游 SHA 为基准，对当前社区 `main` 和固定的官方目标提交做三方集成。验证通过后，工作流以一个单父提交推进 `main`，记录新的上游 SHA，并为该提交触发 Windows 发布。[每周同步工作流](.github/workflows/next-upstream-sync.yml)
 
 通过 SSH 推送到上游镜像 `upstream-main` 时，使用 DSH-Next 仓库专用的 deploy key。将私钥保存为 GitHub Actions 环境 `next-upstream-mirror` 的 secret `NEXT_MIRROR_DEPLOY_KEY`，并将该环境的部署分支限制为 `main`。
 
-同步受阻且有恢复制品时，工作流会为对应的上游范围创建或复用 GitHub issue。Issue 记录各提交 SHA、失败原因及保存制品的工作流运行。维护者从该 issue 接手。在完整克隆中运行 `node scripts/next-upstream-sync.mjs --help` 可查看恢复命令。触发发布后的失败由维护者从 Windows 发布运行接手。
+同步受阻且有恢复制品时，工作流会为该上游范围创建或复用 Issue。维护者和项目定时代理按同一流程核对远端分支，从对应运行接手冲突，验证确切提交，直至核对公开的 Windows 安装包。[上游维护规则](.agents/skills/dsh-next-upstream-sync/SKILL.md)
 
 [source-import 标签](https://github.com/xue-ding-e/DSH-Next/tree/source-import)记录首次源码导入。DSH-Next 保留原始 [MIT 许可证](LICENSE)、[第三方声明](THIRD_PARTY_NOTICES.md)和作者署名。
 
