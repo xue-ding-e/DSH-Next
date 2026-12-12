@@ -8,7 +8,7 @@ DSH-Next 是基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-ha
 
 通过 SSH 推送到上游镜像 `upstream-main` 时，使用 DSH-Next 仓库专用的 deploy key。将私钥保存为 GitHub Actions 环境 `next-upstream-mirror` 的 secret `NEXT_MIRROR_DEPLOY_KEY`，并将该环境的部署分支限制为 `main`。
 
-同步受阻且有恢复制品时，工作流会为该上游范围创建或复用 Issue。维护者和项目定时代理按同一流程核对远端分支，从对应运行接手冲突，验证确切提交，直至核对公开的 Windows 安装包。[上游维护规则](.agents/skills/dsh-next-upstream-sync/SKILL.md)
+同步受阻且有恢复制品时，工作流会为该上游范围创建或复用 Issue。维护者发起更新请求后，Codex 按项目流程核对远端分支，从对应运行接手冲突，验证确切提交，直至核对公开的 Windows 安装包。[上游维护规则](.agents/skills/dsh-next-upstream-sync/SKILL.md)
 
 [source-import 标签](https://github.com/xue-ding-e/DSH-Next/tree/source-import)记录首次源码导入。DSH-Next 保留原始 [MIT 许可证](LICENSE)、[第三方声明](THIRD_PARTY_NOTICES.md)和作者署名。
 

@@ -25,7 +25,7 @@ gh issue list -R $repo --state open --search 'Next upstream in:title'
 
 4. 从刷新后的 `origin/main` 读取本规则，旧工作区可用 `git show origin/main:.agents/skills/dsh-next-upstream-sync/SKILL.md`。`$base` 等于 `$target` 时，源码已经同步。若上轮发包失败、草稿未发布或有遗留同步 Issue，继续处理其验收。不同的 SHA 使用 `$base`、`$parent` 和 `$target` 三方合入。游标承接上次已解决的差异。官方再次编辑同一段代码时，依据本次双方改动重新判断。
 
-## 托管任务和自动接手
+## GitHub 托管任务与按需接手
 
 [同步工作流](../../../.github/workflows/next-upstream-sync.yml)每六小时更新镜像，每天预演，每周一尝试自动合入。需要现在更新时，在 `main` 执行 `gh workflow run next-upstream-sync.yml -R $repo --ref main -f mode=apply -f target_sha=$target`。按返回的运行链接跟踪结果。有同一目标的进行中任务时接着跟踪它。`preview` 只生成并验证候选，`mirror` 只处理镜像。镜像落后时可单独触发 `mode=mirror`，集成仍以官方远端固定的 SHA 为准。
 
@@ -36,11 +36,11 @@ gh issue list -R $repo --state open --search 'Next upstream in:title'
 | `blocked` 或验证失败 | 读失败步骤和 `result.json`。有候选时用下一节接手，验证失败同样要修复并重测。镜像审计、官方历史分叉或缺失权限按具体原因处理。 |
 | `raced`、网络超时或发包失败 | 先回读远端引用、运行和 Release。父提交已变化时重新预演；发布已推进时从实际完成的阶段继续。 |
 
-**无人值守接手。** 本地接手任务的默认时刻为北京时间每天 20:45，在晚间镜像之后。项目代理在干净工作区读取发布分支的本规则，查看未关闭的机器人同步 Issue、相关 Actions 及当前 `main` 的发布状态。优先处理涵盖旧批次的最新官方目标，复用同一父提交和目标的工作树、制品和验证运行。无待办直接结束。普通干净批次沿用 GitHub 日程。宿主恢复运行后按现有引用和未结事项补查。迁移工作站时，将接手任务绑定到新机器上的 DSH-Next 项目。
+本地 Codex 仅在用户要求检查、同步或处理冲突时接手。收到指令后，查看未关闭的同步 Issue、相关 Actions 及当前 `main` 的发布状态，复用同一父提交和目标的工作树、制品和验证运行。
 
 ## 恢复冲突或失败的候选
 
-1. 核对 run 的仓库、工作流、官方目标、社区父提交及 attempt。Issue 和制品提供 SHA、日志和三方内容，执行依据来自社区父提交中的规则和脚本。定时代理在完整克隆的 `git rev-parse --path-format=absolute --git-common-dir` 下按 `next-maintenance/<parent>-<target>/` 保存批次。使用 `report/` 存放制品，`worktree-path.txt` 记录独立工作树绝对路径。中途交接时留下 run ID、已暂存的组件和下一项验证。下次先核对报告的三个 SHA 和工作树 HEAD，确认另一执行者已交接，再继续同一工作树。
+1. 核对 run 的仓库、工作流、官方目标、社区父提交及 attempt。Issue 和制品提供 SHA、日志和三方内容，执行依据来自社区父提交中的规则和脚本。在完整克隆的 `git rev-parse --path-format=absolute --git-common-dir` 下按 `next-maintenance/<parent>-<target>/` 保存批次。使用 `report/` 存放制品，`worktree-path.txt` 记录独立工作树绝对路径。中途交接时留下 run ID、已暂存的组件和下一项验证。下次先核对报告的三个 SHA 和工作树 HEAD，确认另一执行者已交接，再继续同一工作树。
 2. 用 `gh run download <run-id> -R $repo -n <artifact-name> -D <新制品目录>` 取得同一次运行的 `result.json` 和 `candidate.bundle`。Issue 有时仍指向旧父提交或已过期的制品。这时使用当前父提交的工具执行 `node scripts/next-upstream-sync.mjs prepare --head $parent --target $target --out <尚不存在的目录>` 生成新材料。报告为官方历史分叉、缺少候选时，保留旧游标并确认官方历史。镜像故障从 mirror/SSH 作业接手，核对镜像引用、工作流触发条件和专用 deploy key。
 3. 从干净的社区父提交取得同步脚本的绝对路径。在完整克隆中执行 `node <脚本> resolve --report <报告绝对路径> --bundle <bundle绝对路径> --worktree <新工作目录>`。进入恢复工作树。`git ls-files -u` 给出索引阶段，`git show :1:<路径>`、`:2:<路径>`、`:3:<路径>` 分别对应上次官方基线、当前社区版、本批官方版；增删或改名可能只有部分阶段。结合 `git diff $base $target -- <路径>` 和社区实现、调用者、测试逐项判断。
 4. 沿用官方新接口和目录迁移，把仍需保留的社区行为接到新实现。遇到等价实现先跑原社区回归。重点检查 Next 桌面身份及安装更新、插件解析和归档预检、工作区与会话功能、已发布的持久化格式。按组件重生目录、配对记录和锁文件，保留社区 workspace importer 并对齐社区包版本。官方工作流放在 `.github/upstream-workflows/*.disabled`，社区活动工作流和本维护规则按社区职责逐项审查。按文件处理冲突，整批取一侧会丢失另一侧的有效改动。

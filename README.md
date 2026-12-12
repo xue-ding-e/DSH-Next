@@ -8,7 +8,7 @@ Each week the workflow attempts to integrate the official DeepSeek Harness `mast
 
 For SSH pushes to the upstream mirror `upstream-main`, use a deploy key dedicated to the DSH-Next repository. Store its private key as the `NEXT_MIRROR_DEPLOY_KEY` secret in the `next-upstream-mirror` GitHub Actions environment. Restrict that environment to the `main` branch.
 
-A blocked sync opens or reuses an issue for the upstream range when recovery artifacts are available. The project maintenance procedure covers checking the live refs, taking over conflicts from that run, validating the exact commit and verifying its public Windows release. It also defines the work for a scheduled project agent. [Upstream maintenance procedure (Chinese)](.agents/skills/dsh-next-upstream-sync/SKILL.md)
+A blocked sync opens or reuses an issue for the upstream range when recovery artifacts are available. When a maintainer requests an update, Codex follows the project procedure to check the live refs, resolve conflicts from that run, validate the exact commit and verify its public Windows release. [Upstream maintenance procedure (Chinese)](.agents/skills/dsh-next-upstream-sync/SKILL.md)
 
 The [source-import tag](https://github.com/xue-ding-e/DSH-Next/tree/source-import) records the initial source import. DSH-Next preserves the original [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md), and author attribution.
 

@@ -2,7 +2,7 @@
 
 All-plugin Cordis harness. Read [docs/architecture.md](docs/architecture.md) before changing `packages/`; follow [docs/AGENTS.md](docs/AGENTS.md) for documentation.
 
-**DSH-Next** 检查官方更新、处理上游冲突和发布时，执行[项目上游维护规则](.agents/skills/dsh-next-upstream-sync/SKILL.md)。
+**DSH-Next** 用户要求检查官方更新、处理上游冲突或发布时，执行[项目上游维护规则](.agents/skills/dsh-next-upstream-sync/SKILL.md)。
 
 ## Pre-stable APIs and released Session data
 
