@@ -21,21 +21,13 @@ import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import type { DirectoryFlowOwnerProps, WorkspacePickerFactoryProps, WorkspacePickerProps } from './contract/slots.ts'
+import { droppedFolderPath } from './dropped-folder.ts'
 import { distinguishingPathSuffixes } from './path-suffix.ts'
 import css from './WorkspacePicker.module.css'
 import clsx from 'clsx'
 
 const ADD_WORKSPACE = '::add-workspace'
 const VISIBLE_WORKSPACE_ROWS = 6
-
-interface HostPathBridge {
-  pathFor: (file: File) => string
-}
-
-function hostPathBridge(): HostPathBridge | undefined {
-  const bridge = (globalThis as typeof globalThis & { __DSH_HOST_PATHS__?: HostPathBridge }).__DSH_HOST_PATHS__
-  return bridge?.pathFor === undefined ? undefined : bridge
-}
 
 /** Core flow props: the owner supplies popover control and pick semantics. */
 export interface WorkspacePickFlowProps {
@@ -210,24 +202,17 @@ export function WorkspacePickFlow({
     event.stopPropagation()
     setDragOver(false)
     if (pickingFolder) return
-    const items = [...event.dataTransfer.items]
-    const item = items.find(candidate => candidate.kind === 'file')
-    if (item === undefined) return
-    const entry = typeof item.webkitGetAsEntry === 'function'
-      ? item.webkitGetAsEntry()
-      : null
-    if (entry?.isDirectory !== true) {
+    const dropped = droppedFolderPath(event.dataTransfer)
+    if (dropped.kind === 'notFolder') {
       setModalError(t('workspace.add.dropFolderOnly'))
       return
     }
-    const file = event.dataTransfer.files.item(0)
-    const path = file === null ? '' : hostPathBridge()?.pathFor(file) ?? ''
-    if (path === '') {
+    if (dropped.kind === 'pathUnavailable') {
       setModalError(t('workspace.add.pathUnavailable'))
       return
     }
     setPickingFolder(true)
-    void adoptDirectory(path).finally(() => { setPickingFolder(false) })
+    void adoptDirectory(dropped.path).finally(() => { setPickingFolder(false) })
   }
 
   // A menu exists to disambiguate between targets. With no workspaces listed

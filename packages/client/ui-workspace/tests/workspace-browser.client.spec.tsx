@@ -23,6 +23,7 @@ import { UNGROUPED_KEY } from '../src/client/tree.ts'
 import { WorkspaceBrowser } from '../src/client/rows/WorkspaceBrowser.tsx'
 import type { SidebarSectionRequest } from '../src/client/contract/slots.ts'
 import { renderMenuButton } from './menu-button.tsx'
+import browserCss from '../src/client/rows/WorkspaceBrowser.module.css'
 import { zh } from '../src/client/locales.ts'
 
 // Every fixture carries the resource hook the resources plugin merges into GlobalStandardProps.
@@ -116,6 +117,21 @@ function fireDrag(row: HTMLElement, kind: 'dragOver' | 'drop', clientY: number):
 
 function dragData(): Pick<DataTransfer, 'effectAllowed' | 'dropEffect' | 'setData' | 'setDragImage'> {
   return { effectAllowed: 'uninitialized', dropEffect: 'none', setData: vi.fn(), setDragImage: vi.fn() }
+}
+
+/** One entry of an operating-system drag; `webkitGetAsEntry` is what tells a folder from a file. */
+function folderEntry(isDirectory = true): object {
+  return { webkitGetAsEntry: () => ({ isDirectory }) }
+}
+
+/** An operating-system file drag: the transfer type the workspace editor claims. */
+function fileTransfer(items: readonly object[], files: readonly File[] = [], types: readonly string[] = ['Files']) {
+  return {
+    types,
+    items: items.map(item => ({ kind: 'file', ...item })),
+    files: { item: (index: number) => files[index] ?? null },
+    dropEffect: 'none',
+  }
 }
 
 // The default child stub: an open directory flow shows its marker; the two
@@ -2849,6 +2865,248 @@ describe('WorkspaceBrowser', () => {
     // The marker is gone: an ordinary drag end afterwards commits nothing.
     dragEnd(flatOne)
     expect(b.store.getSnapshot().sessionOrderByAccount[FLAT_SESSION_ORDER_KEY]).toBeUndefined()
+  })
+
+  it('reports a source folder picked twice and closes the directory flow', () => {
+    const renderSlot: WorkspaceBrowserProps['renderSlot'] = (name: string, owner: object) => {
+      if (name !== 'sidebar.workspaces.directoryFlow') return null
+      const flow = owner as DirectoryFlowOwnerProps
+      return flow.open ? <button onClick={() => { flow.onPicked('/sources/secondary') }}>Pick secondary</button> : null
+    }
+    const b = mount({ useWorkspaces: hook(workspaceState([workspace('alpha', [], 'Alpha')])), renderSlot })
+    b.openDialog(wid('alpha'), 'Alpha', 'rename')
+    const editor = within(screen.getByRole('dialog', { name: t('workspace.edit') }))
+    for (const attempt of [0, 1]) {
+      fireEvent.click(editor.getByRole('button', { name: t('workspace.sources.add') }))
+      fireEvent.click(screen.getByRole('button', { name: 'Pick secondary' }))
+      // The first pick closes the flow; the second reports the duplicate.
+      expect(screen.queryByRole('button', { name: 'Pick secondary' })).toBeNull()
+      if (attempt === 0) expect(editor.queryByRole('alert')).toBeNull()
+    }
+    expect(editor.getByRole('alert').textContent).toBe(zh['workspace.sources.duplicate'])
+    expect(editor.getAllByTitle('/sources/secondary')).toHaveLength(1)
+  })
+
+  it('withdraws the directory flow on cancel and reports its failure', () => {
+    const renderSlot: WorkspaceBrowserProps['renderSlot'] = (name: string, owner: object) => {
+      if (name !== 'sidebar.workspaces.directoryFlow') return null
+      const flow = owner as DirectoryFlowOwnerProps
+      return flow.open
+        ? (
+          <>
+            <button onClick={() => { flow.onCancel() }}>Cancel flow</button>
+            <button onClick={() => { flow.onError('chooser missing') }}>Fail flow</button>
+          </>
+        )
+        : null
+    }
+    const b = mount({ useWorkspaces: hook(workspaceState([workspace('alpha', [], 'Alpha')])), renderSlot })
+    b.openDialog(wid('alpha'), 'Alpha', 'rename')
+    const editor = within(screen.getByRole('dialog', { name: t('workspace.edit') }))
+    fireEvent.click(editor.getByRole('button', { name: t('workspace.sources.add') }))
+    const cancelFlow = screen.getByRole('button', { name: 'Cancel flow' })
+    fireEvent.drop(cancelFlow, { dataTransfer: fileTransfer([folderEntry()], [new File([], 'extra')]) })
+    expect(editor.queryByRole('alert')).toBeNull()
+    fireEvent.click(cancelFlow)
+    expect(screen.queryByRole('button', { name: 'Cancel flow' })).toBeNull()
+    expect(editor.queryByRole('alert')).toBeNull()
+    fireEvent.click(editor.getByRole('button', { name: t('workspace.sources.add') }))
+    fireEvent.click(screen.getByRole('button', { name: 'Fail flow' }))
+    expect(editor.getByRole('alert').textContent).toBe('chooser missing')
+    expect(screen.queryByRole('button', { name: 'Fail flow' })).toBeNull()
+  })
+
+  it('removes a source folder from the edited list and saves the remaining order', async () => {
+    const renameWorkspace = vi.fn(async () => {})
+    const project = { ...workspace('alpha', [], 'Alpha'), sourcePaths: ['/projects/alpha', '/sources/secondary'] }
+    const b = mount({ useWorkspaces: hook(workspaceState([project])), renameWorkspace })
+    b.openDialog(wid('alpha'), 'Alpha', 'rename')
+    const editor = within(screen.getByRole('dialog', { name: t('workspace.edit') }))
+    const [, removeSecondary] = editor.getAllByRole('button', { name: t('workspace.sources.remove') }) as [HTMLElement, HTMLElement]
+    fireEvent.click(removeSecondary)
+    expect(editor.queryByTitle('/sources/secondary')).toBeNull()
+    fireEvent.click(editor.getByRole('button', { name: '保存' }))
+    await waitFor(() => { expect(renameWorkspace).toHaveBeenCalledExactlyOnceWith(
+      wid('alpha'), 'Alpha', ['/projects/alpha'],
+    ) })
+  })
+
+  it('adds a dropped folder as a source folder without handing it to the conversation intake', async () => {
+    const renameWorkspace = vi.fn(async () => {})
+    const b = mount({ useWorkspaces: hook(workspaceState([workspace('alpha', [], 'Alpha')])), renameWorkspace })
+    b.openDialog(wid('alpha'), 'Alpha', 'rename')
+    const dialog = screen.getByRole('dialog', { name: t('workspace.edit') })
+    const editor = within(dialog)
+    expect(editor.getByText(zh['workspace.sources.dropHint'])).toBeTruthy()
+    const dropped = new File([], 'extra')
+    const transfer = fileTransfer([folderEntry()], [dropped])
+    vi.stubGlobal('__DSH_HOST_PATHS__', { pathFor: (candidate: File) => candidate === dropped ? '/sources/extra' : '' })
+    // The composer's document-level intake: the dialog must keep this drop.
+    const intake = vi.fn()
+    document.addEventListener('drop', intake)
+    try {
+      fireEvent.dragOver(dialog, { dataTransfer: transfer })
+      expect(dialog.className).toContain(browserCss.workspaceEditorDrop)
+      fireEvent.drop(dialog, { dataTransfer: transfer })
+      expect(intake).not.toHaveBeenCalled()
+      expect(dialog.className).not.toContain(browserCss.workspaceEditorDrop)
+      expect(editor.getByTitle('/sources/extra')).toBeTruthy()
+      fireEvent.click(editor.getByRole('button', { name: '保存' }))
+      await waitFor(() => { expect(renameWorkspace).toHaveBeenCalledExactlyOnceWith(
+        wid('alpha'), 'Alpha', ['/projects/alpha', '/sources/extra'],
+      ) })
+    } finally {
+      document.removeEventListener('drop', intake)
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('explains a drop that carries no folder', () => {
+    const b = mount({ useWorkspaces: hook(workspaceState([workspace('alpha', [], 'Alpha')])) })
+    b.openDialog(wid('alpha'), 'Alpha', 'rename')
+    const dialog = screen.getByRole('dialog', { name: t('workspace.edit') })
+    const alert = () => within(dialog).getByRole('alert').textContent
+    // A plain file, a payload without file entries, and an entry API the page lacks.
+    for (const transfer of [
+      fileTransfer([folderEntry(false)], [new File([], 'notes.md')]),
+      fileTransfer([]),
+      fileTransfer([{}], [new File([], 'notes.md')]),
+    ]) {
+      fireEvent.drop(dialog, { dataTransfer: transfer })
+      expect(alert()).toBe(zh['workspace.add.dropFolderOnly'])
+    }
+  })
+
+  it('explains a dropped folder whose host path this page cannot read', () => {
+    const b = mount({ useWorkspaces: hook(workspaceState([workspace('alpha', [], 'Alpha')])) })
+    b.openDialog(wid('alpha'), 'Alpha', 'rename')
+    const dialog = screen.getByRole('dialog', { name: t('workspace.edit') })
+    const alert = () => within(dialog).getByRole('alert').textContent
+    // A browser page serves no desktop path bridge.
+    fireEvent.drop(dialog, { dataTransfer: fileTransfer([folderEntry()], [new File([], 'extra')]) })
+    expect(alert()).toBe(zh['workspace.add.pathUnavailable'])
+    vi.stubGlobal('__DSH_HOST_PATHS__', { pathFor: () => '' })
+    try {
+      // A bridge that cannot name this file, and a folder entry carrying no file at all.
+      fireEvent.drop(dialog, { dataTransfer: fileTransfer([folderEntry()], [new File([], 'extra')]) })
+      expect(alert()).toBe(zh['workspace.add.pathUnavailable'])
+      fireEvent.drop(dialog, { dataTransfer: fileTransfer([folderEntry()]) })
+      expect(alert()).toBe(zh['workspace.add.pathUnavailable'])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(within(dialog).getByRole('button', { name: t('workspace.sources.add') })).toBeTruthy()
+  })
+
+  it('reports a dropped folder that is already a source folder', () => {
+    const b = mount({ useWorkspaces: hook(workspaceState([workspace('alpha', [], 'Alpha')])) })
+    b.openDialog(wid('alpha'), 'Alpha', 'rename')
+    const dialog = screen.getByRole('dialog', { name: t('workspace.edit') })
+    vi.stubGlobal('__DSH_HOST_PATHS__', { pathFor: () => '/projects/alpha' })
+    try {
+      fireEvent.drop(dialog, { dataTransfer: fileTransfer([folderEntry()], [new File([], 'alpha')]) })
+      expect(within(dialog).getByRole('alert').textContent).toBe(zh['workspace.sources.duplicate'])
+      expect(within(dialog).getAllByTitle('/projects/alpha')).toHaveLength(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('invites an operating-system file drag over the editor and withdraws the invitation outside it', () => {
+    const b = mount({ useWorkspaces: hook(workspaceState([workspace('alpha', [], 'Alpha')])) })
+    b.openDialog(wid('alpha'), 'Alpha', 'rename')
+    const dialog = screen.getByRole('dialog', { name: t('workspace.edit') })
+    const dropClass = browserCss.workspaceEditorDrop ?? ''
+    const highlighted = (): boolean => dropClass !== '' && dialog.classList.contains(dropClass)
+    const transfer = fileTransfer([folderEntry()], [new File([], 'extra')])
+    // The dialog claims the drag at entry: the page's document intake never sees it
+    // and stops advertising the composer as the drop target.
+    const intake = vi.fn()
+    document.addEventListener('dragenter', intake)
+    try {
+      fireEvent.dragEnter(dialog, { dataTransfer: fileTransfer([], [], ['text/plain']) })
+      expect(intake).toHaveBeenCalledTimes(1)
+      fireEvent.dragEnter(dialog, { dataTransfer: transfer })
+      expect(intake).toHaveBeenCalledTimes(1)
+    } finally {
+      document.removeEventListener('dragenter', intake)
+    }
+    expect(highlighted()).toBe(true)
+    // Another kind of drag, and a drag event without a transfer, are not folder drops.
+    fireEvent.dragOver(dialog, { dataTransfer: fileTransfer([], [], ['text/plain']) })
+    fireEvent.dragOver(dialog, { dataTransfer: null })
+    fireEvent.drop(dialog, { dataTransfer: fileTransfer([], [], ['text/plain']) })
+    fireEvent.drop(dialog, { dataTransfer: null })
+    expect(within(dialog).queryByRole('alert')).toBeNull()
+    fireEvent.dragOver(dialog, { dataTransfer: transfer })
+    expect(highlighted()).toBe(true)
+    // Moving between elements of the page keeps it.
+    const inside = createEvent.dragLeave(dialog)
+    Object.defineProperty(inside, 'dataTransfer', { value: transfer })
+    Object.defineProperty(inside, 'relatedTarget', { value: dialog })
+    fireEvent(dialog, inside)
+    expect(highlighted()).toBe(true)
+    fireEvent.dragLeave(dialog, { dataTransfer: fileTransfer([], [], ['text/plain']) })
+    expect(highlighted()).toBe(true)
+    // Leaving the window withdraws it.
+    const outside = createEvent.dragLeave(dialog)
+    Object.defineProperty(outside, 'dataTransfer', { value: transfer })
+    Object.defineProperty(outside, 'relatedTarget', { value: null })
+    fireEvent(dialog, outside)
+    expect(highlighted()).toBe(false)
+    // An ended drag and a window that loses focus also withdraw it.
+    fireEvent.dragOver(dialog, { dataTransfer: transfer })
+    fireEvent.dragEnd(window)
+    expect(highlighted()).toBe(false)
+    fireEvent.dragOver(dialog, { dataTransfer: transfer })
+    fireEvent.blur(window)
+    expect(highlighted()).toBe(false)
+  })
+
+  it('ignores folder drops while the editor is saving', async () => {
+    let settle!: () => void
+    const renameWorkspace = vi.fn(() => new Promise<void>((resolve) => { settle = resolve }))
+    const b = mount({ useWorkspaces: hook(workspaceState([workspace('alpha', [], 'Alpha')])), renameWorkspace })
+    b.openDialog(wid('alpha'), 'Alpha', 'rename')
+    const dialog = screen.getByRole('dialog', { name: t('workspace.edit') })
+    const editor = within(dialog)
+    fireEvent.change(editor.getByLabelText(zh['field.workspaceName']), { target: { value: 'Renamed' } })
+    fireEvent.click(editor.getByRole('button', { name: '保存' }))
+    expect(renameWorkspace).toHaveBeenCalled()
+    const transfer = fileTransfer([folderEntry()], [new File([], 'extra')])
+    const intake = vi.fn()
+    document.addEventListener('dragenter', intake)
+    document.addEventListener('dragover', intake)
+    document.addEventListener('drop', intake)
+    try {
+      // A real drag enters before it hovers: saving must make it neither an
+      // invitation nor a pass-through to the composer underneath.
+      fireEvent.dragEnter(dialog, { dataTransfer: transfer })
+      expect(dialog.className).not.toContain(browserCss.workspaceEditorDrop)
+      fireEvent.dragOver(dialog, { dataTransfer: transfer })
+      expect(dialog.className).not.toContain(browserCss.workspaceEditorDrop)
+      fireEvent.drop(dialog, { dataTransfer: transfer })
+      expect(intake).not.toHaveBeenCalled()
+      expect(editor.queryByTitle('/sources/extra')).toBeNull()
+    } finally {
+      document.removeEventListener('dragenter', intake)
+      document.removeEventListener('dragover', intake)
+      document.removeEventListener('drop', intake)
+    }
+    await act(async () => { settle() })
+  })
+
+  it('leaves file drops to the page while no workspace editor is open', () => {
+    const b = mount({ useWorkspaces: hook(workspaceState([workspace('alpha', [], 'Alpha')])) })
+    b.openDialog(wid('alpha'), 'Alpha', 'delete')
+    const intake = vi.fn()
+    document.addEventListener('drop', intake)
+    try {
+      fireEvent.drop(document.body, { dataTransfer: fileTransfer([folderEntry()], [new File([], 'extra')]) })
+      expect(intake).toHaveBeenCalledTimes(1)
+    } finally {
+      document.removeEventListener('drop', intake)
+    }
   })
 
   it('labels an unrenamed default Workspace in the reader’s language and every other title verbatim', () => {

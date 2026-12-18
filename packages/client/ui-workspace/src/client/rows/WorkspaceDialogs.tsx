@@ -1,7 +1,8 @@
 /** Workspace name, source-folder, and removal dialogs keyed by their captured request. */
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { Button, IconFolderOpenRegular, IconPlusOutlineRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { droppedFolderPath } from '../dropped-folder.ts'
 import { workspaceLabel } from '../tree.ts'
 import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { DirectoryFlowOwnerProps, WorkspaceActionRequest, WorkspaceBrowserProps } from '../contract/slots.ts'
@@ -24,6 +25,7 @@ export function WorkspaceDialogs({ request, workspaces, renameWorkspace, deleteW
   const [editSourceFolders, setEditSourceFolders] = useState<readonly string[]>(originalSourceFolders)
   const [sourceFolderFlowOpen, setSourceFolderFlowOpen] = useState(false)
   const [sourceFolderError, setSourceFolderError] = useState<string | null>(null)
+  const [sourceDropActive, setSourceDropActive] = useState(false)
   const sourceFoldersChanged = editSourceFolders.length !== originalSourceFolders.length
     || editSourceFolders.some((path, index) => path !== originalSourceFolders[index])
   const renameTrimmed = renameDraft.trim()
@@ -55,17 +57,19 @@ export function WorkspaceDialogs({ request, workspaces, renameWorkspace, deleteW
     })
   }
 
+  const addSourceFolder = useCallback((path: string): void => {
+    if (editSourceFolders.includes(path)) {
+      setSourceFolderError(t('workspace.sources.duplicate'))
+      return
+    }
+    setEditSourceFolders(current => [...current, path])
+    setSourceFolderError(null)
+  }, [editSourceFolders, t])
   const sourceFolderFlowOwner: DirectoryFlowOwnerProps = {
     open: sourceFolderFlowOpen,
     busy: renaming,
     onPicked: (path) => {
-      if (editSourceFolders.includes(path)) {
-        setSourceFolderError(t('workspace.sources.duplicate'))
-        setSourceFolderFlowOpen(false)
-        return
-      }
-      setEditSourceFolders(current => [...current, path])
-      setSourceFolderError(null)
+      addSourceFolder(path)
       setSourceFolderFlowOpen(false)
     },
     onCancel: () => { setSourceFolderFlowOpen(false) },
@@ -74,6 +78,63 @@ export function WorkspaceDialogs({ request, workspaces, renameWorkspace, deleteW
       setSourceFolderError(message)
     },
   }
+
+  // The editor captures file drags before the composer's document-level attachment handler.
+  const renameOpen = renameTarget !== null
+  const sourceDropBlocked = renaming || sourceFolderFlowOpen
+  useEffect(() => {
+    if (!renameOpen) return
+    const fileTransfer = (event: DragEvent): DataTransfer | null => {
+      const transfer = event.dataTransfer
+      return transfer !== null && transfer.types.includes('Files') ? transfer : null
+    }
+    const onDragOver = (event: DragEvent): void => {
+      const transfer = fileTransfer(event)
+      if (transfer === null) return
+      // During a save or a nested picker, keep the drop out of the editor and the composer.
+      event.preventDefault()
+      event.stopPropagation()
+      transfer.dropEffect = sourceDropBlocked ? 'none' : 'copy'
+      setSourceDropActive(!sourceDropBlocked)
+    }
+    const onDragLeave = (event: DragEvent): void => {
+      if (fileTransfer(event) === null || event.relatedTarget !== null) return
+      setSourceDropActive(false)
+    }
+    const onDrop = (event: DragEvent): void => {
+      const transfer = fileTransfer(event)
+      if (transfer === null) return
+      event.preventDefault()
+      event.stopPropagation()
+      setSourceDropActive(false)
+      if (sourceDropBlocked) return
+      const dropped = droppedFolderPath(transfer)
+      if (dropped.kind === 'notFolder') {
+        setSourceFolderError(t('workspace.add.dropFolderOnly'))
+        return
+      }
+      if (dropped.kind === 'pathUnavailable') {
+        setSourceFolderError(t('workspace.add.pathUnavailable'))
+        return
+      }
+      addSourceFolder(dropped.path)
+    }
+    const clearDropActive = (): void => { setSourceDropActive(false) }
+    document.addEventListener('dragenter', onDragOver, true)
+    document.addEventListener('dragover', onDragOver, true)
+    document.addEventListener('dragleave', onDragLeave, true)
+    document.addEventListener('drop', onDrop, true)
+    window.addEventListener('dragend', clearDropActive)
+    window.addEventListener('blur', clearDropActive)
+    return () => {
+      document.removeEventListener('dragenter', onDragOver, true)
+      document.removeEventListener('dragover', onDragOver, true)
+      document.removeEventListener('dragleave', onDragLeave, true)
+      document.removeEventListener('drop', onDrop, true)
+      window.removeEventListener('dragend', clearDropActive)
+      window.removeEventListener('blur', clearDropActive)
+    }
+  }, [renameOpen, sourceDropBlocked, addSourceFolder, t])
 
   const deleteTarget = request.action === 'delete' ? request : null
   const [deleting, setDeleting] = useState(false)
@@ -112,7 +173,7 @@ export function WorkspaceDialogs({ request, workspaces, renameWorkspace, deleteW
     {renderSlot('sidebar.workspaces.directoryFlow', sourceFolderFlowOwner)}
     <Modal
       open={renameTarget !== null}
-      className={clsx(css.workspaceEditor)}
+      className={clsx(css.workspaceEditor, sourceDropActive && css.workspaceEditorDrop)}
       onClose={closeRename}
       closeLabel={t('close')}
       title={t('workspace.edit')}
@@ -142,6 +203,7 @@ export function WorkspaceDialogs({ request, workspaces, renameWorkspace, deleteW
       />
       <div className={css.sourceFolders}>
         <div className={css.sourceFoldersTitle}>{t('workspace.sources.title')}</div>
+        <div className={css.sourceFoldersHint}>{t('workspace.sources.dropHint')}</div>
         {editSourceFolders.map((path, index) => (
           <div className={css.sourceFolderRow} key={path}>
             <IconFolderOpenRegular size={14} />

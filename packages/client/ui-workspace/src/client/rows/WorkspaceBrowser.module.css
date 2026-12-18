@@ -653,11 +653,26 @@
   width: min(640px, calc(100vw - 48px));
 }
 
+/* The open editor owns the screen: while an operating-system file drag is over
+ * it, the card itself is the drop target. The outline is inset so the panel's
+ * rounding and elevation stay unchanged. */
+.workspaceEditorDrop {
+  outline: 1px dashed var(--dsw-alias-state-business-primary);
+  outline-offset: -1px;
+}
+
 .sourceFoldersTitle {
   color: var(--dsw-alias-label-secondary);
   font-size: 13px;
   line-height: 18px;
   font-weight: 500;
+}
+
+.sourceFoldersHint {
+  margin-top: -4px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .sourceFolderRow > .primarySource {
@@ -734,6 +749,11 @@
   .searchInput,
   .renameInput {
     font-size: 16px;
+  }
+
+  /* A folder drop needs a pointing device: a touch client cannot perform it. */
+  .sourceFoldersHint {
+    display: none;
   }
 }
 
