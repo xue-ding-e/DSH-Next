@@ -1,0 +1,10 @@
+- group "Model and reasoning effort":
+  - menu "Model":
+    - group "DeepSeek":
+      - text: DeepSeek
+      - menuitemradio "DeepSeek-V4-Flash" [checked]
+      - menuitemradio "DeepSeek-V4-Flash-Vision-Exp"
+    - group "Session gateway":
+      - text: Session gateway
+      - menuitemradio "Available model"
+      - menuitemradio "New release"

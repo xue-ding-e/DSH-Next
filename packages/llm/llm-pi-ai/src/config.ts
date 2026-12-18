@@ -22,11 +22,12 @@ import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { resolveRetryPolicy, RetryPolicySchema } from '@deepseek-ai/dsh-llm'
-import type { ResolvedRetryPolicy, RetryPolicyConfig } from '@deepseek-ai/dsh-llm'
+import type { LlmDiscoveredModel, LlmError, ResolvedRetryPolicy, RetryPolicyConfig } from '@deepseek-ai/dsh-llm'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
 import {
   CACHE_CONTROL_FORMATS,
   CHAT_TEMPLATE_VARS,
+  catalogProvider,
   MAX_TOKENS_FIELDS,
   MODALITIES,
   PiAiCatalogError,
@@ -42,8 +43,13 @@ import type {
   PiAiModelProfile,
   PiAiReasoningEfforts,
   RouteCatalog,
+  RouteCatalogRequest,
 } from './catalog.ts'
+import { supportsModelListing } from './discovery.ts'
 import { buildProvider, supportedProtocols } from './provider.ts'
+
+const DEFAULT_MODEL_DISCOVERY_INTERVAL_MS = 300_000
+const DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS = 5_000
 
 /** Default maximum idle interval while an adapter stream read is outstanding. */
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000
@@ -83,13 +89,9 @@ export const DEFAULT_MAX_TOKENS = 128_000
 
 /**
  * Modalities assumed for a model neither configuration nor the catalog
- * declares. Text is the floor every supported protocol certainly carries, so
- * this is the absence of a declaration rather than a guess at the endpoint:
- * nothing can interrogate a gateway for its modalities, and the two wrong
- * answers do not cost the same. Under-claiming refuses the image before it is
- * attached, naming the model. Over-claiming admits one the provider then
- * rejects mid-turn, after the message is durable, leaving the session
- * repeating a request that cannot succeed.
+ * or endpoint listing declares. Text is the floor every supported protocol
+ * carries. Inferring image support without a declaration can admit a durable
+ * message the endpoint rejects on every retry.
  */
 export const DEFAULT_INPUT: readonly PiAiModality[] = ['text']
 
@@ -122,6 +124,17 @@ export interface PiAiProviderProfile {
    * unset fields from the installed model of the same id.
    */
   models?: PiAiModelProfile[]
+  /**
+   * Follow a custom endpoint's advertised models. A successful listing defines membership.
+   * Configured models provide the initial fallback and override listed models by id.
+   * Omit or set to false to serve only the configured or installed catalog.
+   */
+  modelDiscovery?: false | {
+    /** Delay between listing attempts, in milliseconds. Defaults to five minutes. */
+    refreshIntervalMs?: number
+    /** Maximum time for a listing request, in milliseconds. Defaults to five seconds. */
+    timeoutMs?: number
+  }
   /**
    * Installed-catalog customizations by model id: each entry reshapes that
    * one model with the same fields a {@link models} entry takes, while the
@@ -215,7 +228,7 @@ export interface PiAiProviderProfile {
 
 /** Validated profile with its route stamped and every adapter-owned default resolved. */
 export interface ResolvedPiAiProviderProfile
-  extends Omit<PiAiProviderProfile, 'apiKeyEnv' | 'retryPolicy' | 'models' | 'displayName' | 'requestImageMaxBytes'> {
+  extends Omit<PiAiProviderProfile, 'apiKeyEnv' | 'retryPolicy' | 'models' | 'modelDiscovery' | 'displayName' | 'requestImageMaxBytes'> {
   /** Harness route key and the `Models` collection key (the configuration dict key). */
   provider: string
   /** Resolved display name for selectors and configuration surfaces. */
@@ -238,6 +251,14 @@ export interface ResolvedPiAiProviderProfile
   maxImageBytes?: number
   /** Immutable retry policy captured with this provider route. */
   retryPolicy: ResolvedRetryPolicy
+  /** Resolved endpoint and timing for automatic discovery, when enabled. */
+  modelDiscovery?: {
+    api: string
+    baseURL: string
+    refreshIntervalMs: number
+    timeoutMs: number
+    catalog: RouteCatalogRequest
+  }
   /**
    * The pi-ai provider containing this route's serviceable models. Absent when
    * a stored route cannot be constructed; its configuration remains editable.
@@ -245,6 +266,8 @@ export interface ResolvedPiAiProviderProfile
   piProvider?: Provider
   /** First model diagnostic, or the route failure when no model diagnostic is available. */
   catalogError?: string
+  /** Listing failure when the route has neither a successful list nor a configured fallback. */
+  discoveryError?: LlmError
   /** Per-model failures reported before attempting a request. */
   modelErrors: ReadonlyMap<string, string>
   /**
@@ -376,6 +399,10 @@ const profile = z.object({
   api: z.union(supportedProtocols()),
   baseURL: z.string(),
   models: z.array(modelProfile),
+  modelDiscovery: z.union([z.const(false), z.object({
+    refreshIntervalMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_MODEL_DISCOVERY_INTERVAL_MS),
+    timeoutMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS),
+  })]).description('Follow the remote model catalog for this custom provider.'),
   modelOverrides: z.dict(modelOverride),
   compat: compatProfile,
   defaultContextWindow: z.number().step(1).min(1).default(DEFAULT_CONTEXT_WINDOW),
@@ -559,21 +586,23 @@ export function resolveProfiles(
     // always shown route keys, and a catalog route must not silently rename
     // itself on every configuration surface just because it gained a profile.
     const displayName = source.displayName ?? provider
+    const catalogRequest: RouteCatalogRequest = {
+      provider,
+      ...source.api === undefined ? {} : { api: source.api },
+      ...source.baseURL === undefined ? {} : { baseURL: source.baseURL },
+      ...source.models === undefined ? {} : { models: source.models },
+      ...source.modelOverrides === undefined ? {} : { modelOverrides: source.modelOverrides },
+      ...source.compat === undefined ? {} : { compat: source.compat },
+      defaultInput,
+      defaultContextWindow: source.defaultContextWindow ?? DEFAULT_CONTEXT_WINDOW,
+      defaultMaxTokens: source.defaultMaxTokens ?? DEFAULT_MAX_TOKENS,
+    }
+    const modelDiscovery = resolveModelDiscovery(source, catalogRequest)
     let catalog: RouteCatalog | undefined
     let piProvider: Provider | undefined
     let catalogError: string | undefined
     try {
-      catalog = resolveRouteModels({
-        provider,
-        ...source.api === undefined ? {} : { api: source.api },
-        ...source.baseURL === undefined ? {} : { baseURL: source.baseURL },
-        ...source.models === undefined ? {} : { models: source.models },
-        ...source.modelOverrides === undefined ? {} : { modelOverrides: source.modelOverrides },
-        ...source.compat === undefined ? {} : { compat: source.compat },
-        defaultInput,
-        defaultContextWindow: source.defaultContextWindow ?? DEFAULT_CONTEXT_WINDOW,
-        defaultMaxTokens: source.defaultMaxTokens ?? DEFAULT_MAX_TOKENS,
-      }, validation)
+      catalog = resolveRouteModels(modelDiscovery?.catalog ?? catalogRequest, validation)
       catalogError = catalog.modelErrors.values().next().value
       piProvider = buildProvider({
         provider,
@@ -587,7 +616,10 @@ export function resolveProfiles(
       if (validation === 'strict' || !(error instanceof PiAiCatalogError)) throw error
       catalogError ??= error.message
     }
-    const { apiKeyEnv, retryPolicy, models: _models, displayName: _displayName, requestImageMaxBytes, ...rest } = source
+    const {
+      apiKeyEnv, retryPolicy, models: _models, modelDiscovery: _modelDiscovery,
+      displayName: _displayName, requestImageMaxBytes, ...rest
+    } = source
     resolved.set(provider, {
       ...rest,
       ...requestImageMaxBytes === undefined ? {} : { maxImageBytes: requestImageMaxBytes },
@@ -595,6 +627,7 @@ export function resolveProfiles(
       displayName,
       ...apiKeyEnv === undefined ? {} : { apiKeyEnv: credentialRef(apiKeyEnv) },
       streamIdleTimeoutMs,
+      ...modelDiscovery === undefined ? {} : { modelDiscovery },
       maxRequestImageBytes,
       maxRequestImages,
       imageOffloadCountQuantum,
@@ -610,4 +643,53 @@ export function resolveProfiles(
     })
   }
   return resolved
+}
+
+function resolveModelDiscovery(
+  source: PiAiProviderProfile,
+  catalog: RouteCatalogRequest,
+): ResolvedPiAiProviderProfile['modelDiscovery'] {
+  const { modelDiscovery, api, baseURL } = source
+  if (modelDiscovery === undefined || modelDiscovery === false) return undefined
+  const { provider } = catalog
+  if (catalogProvider(provider) !== undefined || api === undefined || !supportsModelListing(api)
+    || baseURL === undefined || !URL.canParse(baseURL) || !['http:', 'https:'].includes(new URL(baseURL).protocol)) {
+    throw new Error(`llm-pi-ai: provider "${provider}" modelDiscovery requires a custom route with an HTTP(S) baseURL and a protocol with model listing support`)
+  }
+  const refreshIntervalMs = modelDiscovery.refreshIntervalMs ?? DEFAULT_MODEL_DISCOVERY_INTERVAL_MS
+  const timeoutMs = modelDiscovery.timeoutMs ?? DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS
+  for (const [field, value] of Object.entries({ refreshIntervalMs, timeoutMs })) {
+    if (!Number.isInteger(value) || value <= 0 || value > MAX_TIMER_DELAY_MS) {
+      throw new Error(`llm-pi-ai: provider "${provider}" modelDiscovery.${field} must be a positive integer no greater than ${MAX_TIMER_DELAY_MS}`)
+    }
+  }
+  return { api, baseURL, refreshIntervalMs, timeoutMs, catalog: { ...catalog, allowEmpty: true } }
+}
+
+/**
+ * Materialize a fresh catalog for an opted-in route without mutating any in-flight request.
+ * @param profile - the validated profile captured when the listing was requested.
+ * @param discovery - that profile's resolved discovery configuration.
+ * @param listed - the successful endpoint listing.
+ * @returns the profile with the listed models and configured per-model overrides.
+ */
+export function withModelListing(
+  profile: ResolvedPiAiProviderProfile,
+  discovery: NonNullable<ResolvedPiAiProviderProfile['modelDiscovery']>,
+  listed: readonly LlmDiscoveredModel[],
+): ResolvedPiAiProviderProfile {
+  const catalog = resolveRouteModels({ ...discovery.catalog, listed }, 'deferred')
+  return {
+    ...profile,
+    piProvider: buildProvider({
+      provider: profile.provider,
+      displayName: profile.displayName,
+      api: discovery.api,
+      baseURL: discovery.baseURL,
+      models: catalog.models,
+      namesCredential: profile.apiKeyEnv !== undefined,
+    }),
+    configuredMaxTokens: catalog.configuredMaxTokens,
+    modelErrors: catalog.modelErrors,
+  }
 }

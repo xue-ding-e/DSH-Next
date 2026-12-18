@@ -85,10 +85,12 @@ interface PiAiSnapshot {
   models: Models
 }
 
-/** Constructor options for {@link PiAiAdapter}: the two resolution hooks the plugin owns. */
+/** Constructor options for {@link PiAiAdapter}: Host resolution and diagnostics. */
 export interface PiAiAdapterOptions {
   /** Current validated profiles by provider route; called once per operation. */
   profiles: () => ReadonlyMap<string, ResolvedPiAiProviderProfile>
+  /** Wait for a route's initial listing if one is pending. Omission uses the current catalog immediately. */
+  initialCatalog?: (provider: string, signal?: AbortSignal) => Promise<void> | undefined
   /**
    * Resolve the credential for one already-resolved profile; called once per
    * stream call and frozen for that call, and by `listModels`, which offers no
@@ -323,6 +325,7 @@ export class PiAiAdapter extends LlmAdapter {
   /** The configured descriptor for one exact route/model pair within one snapshot. */
   private modelOf(snapshot: PiAiSnapshot, provider: string, model: string): Model<Api> {
     const profile = this.profileOf(snapshot, provider)
+    if (profile.discoveryError !== undefined) throw profile.discoveryError
     const failure = profile.modelErrors.get(model)
       ?? (profile.piProvider === undefined ? profile.catalogError : undefined)
     if (failure !== undefined) throw new LlmError(failure, 'INVALID_CONFIG')
@@ -346,6 +349,8 @@ export class PiAiAdapter extends LlmAdapter {
 
   override listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     return Promise.resolve().then(async () => {
+      const initial = this.config.initialCatalog?.(provider)
+      if (initial !== undefined) await initial
       const snapshot = this.current()
       const profile = this.profileOf(snapshot, provider)
       try { await this.config.resolveApiKey(provider, profile) }
@@ -354,6 +359,7 @@ export class PiAiAdapter extends LlmAdapter {
         if (error instanceof LlmError && error.code === 'MISSING_CREDENTIAL') return []
         throw error
       }
+      if (profile.discoveryError !== undefined) throw profile.discoveryError
       return snapshot.models.getModels(provider).map(model => ({
         provider,
         id: model.id,
@@ -366,12 +372,10 @@ export class PiAiAdapter extends LlmAdapter {
   override resolveModel(
     provider: string,
     model: string,
-    _signal?: AbortSignal,
+    signal?: AbortSignal,
   ): Promise<LlmResolvedModelInfo> {
-    return Promise.resolve().then(() => {
-      const snapshot = this.current()
-      return this.modelInfo(snapshot, provider, model)
-    })
+    return Promise.resolve(this.config.initialCatalog?.(provider, signal))
+      .then(() => this.modelInfo(this.current(), provider, model))
   }
 
   private modelInfo(snapshot: PiAiSnapshot, provider: string, model: string): LlmResolvedModelInfo {
@@ -393,16 +397,25 @@ export class PiAiAdapter extends LlmAdapter {
     }
   }
 
-  override prepareCall(provider: string, model: string, _signal?: AbortSignal): Promise<PreparedAdapterCall> {
+  override async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall> {
+    const initial = this.config.initialCatalog?.(provider, signal)
+    if (initial !== undefined) await initial
     const snapshot = this.current()
-    return Promise.resolve({
+    return {
       model: this.modelInfo(snapshot, provider, model),
       stream: options => this.streamWithSnapshot(options, snapshot),
-    })
+    }
   }
 
   stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    return this.streamWithSnapshot(options, this.current())
+    return this.config.initialCatalog?.(options.provider) === undefined
+      ? this.streamWithSnapshot(options, this.current())
+      : this.streamAfterCatalog(options)
+  }
+
+  private async * streamAfterCatalog(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    await this.config.initialCatalog?.(options.provider, options.signal)
+    yield* this.streamWithSnapshot(options, this.current())
   }
 
   private async * streamWithSnapshot(

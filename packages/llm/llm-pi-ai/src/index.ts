@@ -93,6 +93,7 @@ import { catalogProvider, catalogProviderIds } from './catalog.ts'
 import { assertServiceable, Config, resolveProfiles } from './config.ts'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { discoverModels } from './discovery.ts'
+import { LiveModelCatalogs } from './live-catalog.ts'
 import type { StoredModelDiscoveryProfile } from './discovery.ts'
 import { registerPiAiFlows } from './login.ts'
 import { providerDefaultsOf } from './provider-data.ts'
@@ -293,8 +294,14 @@ export function apply(ctx: Context, config: Config): void {
   // through `ctx` per call, so they stay correct across the collection rebuilds
   // a configuration change causes, and a sign-in survives one.
   const auth = { credentials: credentialStoreFrom(ctx), authContext: authContextFrom(ctx) }
+  const liveCatalogs = new LiveModelCatalogs({
+    key: resolveApiKey,
+    changed: (provider) => { ctx.emit('llm/models-updated', provider) },
+    warn: (message) => { ctx.logger.warn(message) },
+  })
   const adapter = new PiAiAdapter({
-    profiles,
+    profiles: () => liveCatalogs.profiles(profiles()),
+    initialCatalog: (provider, signal) => liveCatalogs.wait(profiles().get(provider), signal),
     resolveApiKey,
     auth,
     prepareHeaders: (request, headers) => ctx.waterfall('llm-pi-ai/request-headers', request, headers, () => headers),
@@ -395,10 +402,16 @@ export function apply(ctx: Context, config: Config): void {
     registeredFacts = facts
   }
   ensureRegistrationFacts()
+  liveCatalogs.sync(profiles())
+  ctx.effect(() => () => liveCatalogs.dispose(), 'llm-pi-ai: live model catalogs')
+  ctx.on('credentials/reference-updated', (ref) => { liveCatalogs.credentialChanged(ref) })
 
   ctx.on('loader/volatile-update', () => {
-    try { ensureRegistrationFacts(); ensureDirectory() }
-    catch (error) {
+    try {
+      ensureRegistrationFacts()
+      ensureDirectory()
+      liveCatalogs.sync(profiles())
+    } catch (error) {
       ctx.logger.error('llm-pi-ai: configuration conflicts with an existing provider route')
       ctx.logger.error(error)
     }
@@ -411,6 +424,7 @@ export function apply(ctx: Context, config: Config): void {
     try {
       ensureRegistrationFacts()
       ensureDirectory()
+      liveCatalogs.sync(profiles())
     } catch (error) {
       // The row whose change conflicts with another adapter's route fails alone; every other route keeps serving.
       rows = previous

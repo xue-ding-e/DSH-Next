@@ -349,6 +349,8 @@ export interface LlmDiscoveredModel {
   maxTokens?: number
   /** Accepted input types when disclosed by the catalog or endpoint; absent means unknown. */
   inputModalities?: readonly ModelModality[]
+  /** Advertised reasoning levels mapped to wire values. Null represents a level sent without an effort value. */
+  reasoningEfforts?: Readonly<Record<string, string | null>>
 }
 
 /**

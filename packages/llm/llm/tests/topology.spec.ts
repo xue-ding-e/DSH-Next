@@ -236,19 +236,19 @@ describe('model discovery registry', () => {
       .resolves.toEqual([])
   })
 
-  it('preserves discovered input types without inventing missing metadata', async () => {
+  it('preserves discovered input types and reasoning levels without inventing missing metadata', async () => {
     const ctx = await setup()
+    const discovered = {
+      id: 'keep', name: 'Keep', contextWindow: 1024, maxTokens: 256,
+      inputModalities: ['text', 'image'] as const,
+      reasoningEfforts: { off: null, high: 'high', max: 'maximum' },
+    }
     ctx.llm.registerModelDiscovery('llm-example', () => Promise.resolve([
-      { id: 'keep', name: 'Keep', contextWindow: 1024, maxTokens: 256, inputModalities: ['text', 'image'] },
-      { id: '' },
-      { id: 'keep' },
-      { id: 'bare' },
-    ] as never))
-
-    expect(await ctx.llm.discoverModels('llm-example', { baseURL: 'https://gateway.example/v1' })).toEqual([
-      { id: 'keep', name: 'Keep', contextWindow: 1024, maxTokens: 256, inputModalities: ['text', 'image'] },
-      { id: 'bare' },
-    ])
+      discovered, { id: '' }, { id: 'keep' }, { id: 'bare' },
+    ]))
+    const models = await ctx.llm.discoverModels('llm-example', { baseURL: 'https://gateway.example/v1' })
+    expect(models).toEqual([discovered, { id: 'bare' }])
+    expect(models[0]?.reasoningEfforts).not.toBe(discovered.reasoningEfforts)
   })
 
   it('carries cancellation into Remote discovery and maps provider failures', async () => {

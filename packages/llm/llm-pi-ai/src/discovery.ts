@@ -1,6 +1,5 @@
 /**
- * Answering "which models can this provider serve?" for the configuration
- * surface's "fetch available models" action.
+ * Model listing for the settings editor and for automatic catalog refresh.
  *
  * A route the installed pi-ai catalog ships is answered **from that catalog**,
  * with no network call at all: pi-ai's registry is the authoritative list for
@@ -8,10 +7,8 @@
  * not disclose. Only a route the catalog does not describe — a gateway, a
  * self-hosted server — is interrogated over the wire.
  *
- * Neither path is a catalog refresh. Nothing here is stored: the request
- * carries a draft the user is still editing, and the reply is candidate
- * metadata the surface offers for adoption. `cordis.patch.yml` remains the only
- * thing that decides what a route serves.
+ * Draft discovery returns candidates for the settings editor. Automatic
+ * discovery uses the configured endpoint and hands its listing to the adapter.
  *
  * OpenAI-compatible, Anthropic Messages, and Gemini protocols are interrogated
  * through their native model-listing endpoints. The OpenAI and Anthropic parser
@@ -27,7 +24,8 @@ import { normalizeApiKey } from '@deepseek-ai/dsh-credentials'
 import { INVALID_CREDENTIAL_CODE, LlmError } from '@deepseek-ai/dsh-llm'
 import type { LlmDiscoveredModel, LlmModelDiscoveryOperation } from '@deepseek-ai/dsh-llm'
 import { attributionHeaders } from '@deepseek-ai/dsh-llm'
-import { catalogModels } from './catalog.ts'
+import { catalogModels, MODALITIES, THINKING_LEVELS } from './catalog.ts'
+import type { PiAiModality, PiAiReasoningEfforts } from './catalog.ts'
 
 /**
  * Protocols whose model listing this module can read. OpenAI protocols use
@@ -47,6 +45,15 @@ const LISTABLE_PROTOCOLS: ReadonlySet<string> = new Set([
   'openai-completions',
   'openai-responses',
 ])
+
+/**
+ * Check whether discovery can read the protocol's listing.
+ * @param api - configured wire protocol.
+ * @returns whether the protocol has a supported listing endpoint.
+ */
+export function supportsModelListing(api: string): boolean {
+  return LISTABLE_PROTOCOLS.has(api)
+}
 
 /** Stable API version required by Anthropic's model-listing endpoint. */
 const ANTHROPIC_VERSION = '2023-06-01'
@@ -94,7 +101,32 @@ interface ListingEntry {
   maxTokens?: unknown
   limit?: ListingLimit | null
   top_provider?: ListingTopProvider | null
+  modalities?: { input?: unknown } | null
+  input_modalities?: unknown
+  architecture?: { input_modalities?: unknown } | null
+  reasoning_levels?: unknown
+  supported_reasoning_levels?: unknown
+  type?: unknown
 }
+
+function listedInput(entry: ListingEntry): PiAiModality[] | undefined {
+  const input = entry.modalities?.input ?? entry.input_modalities ?? entry.architecture?.input_modalities
+  if (!Array.isArray(input)) return undefined
+  const known = MODALITIES.filter(modality => input.includes(modality))
+  return known.length === 0 ? undefined : known
+}
+
+function listedReasoning(entry: ListingEntry): PiAiReasoningEfforts | undefined {
+  const flat: readonly unknown[] = Array.isArray(entry.reasoning_levels) ? entry.reasoning_levels : []
+  const detailed: readonly unknown[] = Array.isArray(entry.supported_reasoning_levels) ? entry.supported_reasoning_levels : []
+  const known = THINKING_LEVELS.filter(level => flat.includes(level) || detailed.some(
+    value => typeof value === 'object' && value !== null && 'effort' in value && value.effort === level,
+  ))
+  if (!known.some(level => level !== 'off')) return undefined
+  return Object.fromEntries(known.map(level => [level, level === 'off' ? null : level]))
+}
+
+const NON_CHAT_TYPES = new Set(['embedding', 'image', 'video', 'audio', 'rerank', 'classifier'])
 
 /** A positive integer field of a listing entry, or `undefined` when absent or unusable. */
 function capacity(...candidates: readonly unknown[]): number | undefined {
@@ -211,30 +243,36 @@ function readListing(body: unknown): LlmDiscoveredModel[] {
   }
   const models: LlmDiscoveredModel[] = []
   for (const { key, raw } of listed) {
-    const entry = raw as ListingEntry | null
-    const id = label(key, entry?.id)
+    const entry = raw as ListingEntry | null | undefined
+    if (entry === null || entry === undefined
+      || (typeof entry.type === 'string' && NON_CHAT_TYPES.has(entry.type))) continue
+    const id = label(key, entry.id)
     if (id === undefined) continue
-    const name = label(entry?.name, entry?.display_name, entry?.displayName) ?? id
+    const name = label(entry.name, entry.display_name, entry.displayName) ?? id
     const contextWindow = capacity(
-      entry?.contextWindow,
-      entry?.context_window,
-      entry?.context_length,
-      entry?.max_input_tokens,
-      entry?.limit?.context,
+      entry.contextWindow,
+      entry.context_window,
+      entry.context_length,
+      entry.max_input_tokens,
+      entry.limit?.context,
     )
     const maxTokens = capacity(
-      entry?.maxOutputTokens,
-      entry?.max_output_tokens,
-      entry?.maxTokens,
-      entry?.max_tokens,
-      entry?.limit?.output,
-      entry?.top_provider?.max_completion_tokens,
+      entry.maxOutputTokens,
+      entry.max_output_tokens,
+      entry.maxTokens,
+      entry.max_tokens,
+      entry.limit?.output,
+      entry.top_provider?.max_completion_tokens,
     )
+    const inputModalities = listedInput(entry)
+    const reasoningEfforts = listedReasoning(entry)
     models.push({
       id,
       name,
       ...contextWindow === undefined ? {} : { contextWindow },
       ...maxTokens === undefined ? {} : { maxTokens },
+      ...inputModalities === undefined ? {} : { inputModalities },
+      ...reasoningEfforts === undefined ? {} : { reasoningEfforts },
     })
   }
   return models
@@ -352,23 +390,44 @@ export async function discoverModels(
   // when the endpoint speaks something else (an Anthropic gateway answers 401,
   // which reads as a credential problem), and hand-entry remains the way out.
   const api = request.api ?? 'openai-completions'
-  if (!LISTABLE_PROTOCOLS.has(api)) {
+  return listEndpointModels(request.baseURL, api, request.signal, request.apiKey, storedProfile)
+}
+
+/**
+ * Load a configured or draft endpoint's advertised models and capabilities.
+ * @param baseURL - configured or draft endpoint.
+ * @param api - configured or draft wire protocol.
+ * @param signal - aborts the request and response read when supplied.
+ * @param draftKey - an explicitly entered key, when supplied.
+ * @param storedProfile - obtains the configured route's credentials and headers, if any.
+ * @returns the supported listing entries in endpoint order.
+ * @throws LlmError when the endpoint or listing cannot be used.
+ */
+export async function listEndpointModels(
+  baseURL: string,
+  api: string,
+  signal: AbortSignal | undefined,
+  draftKey: string | undefined,
+  storedProfile?: () => StoredModelDiscoveryProfile | undefined,
+): Promise<readonly LlmDiscoveredModel[]> {
+  if (!supportsModelListing(api)) {
     throw new LlmError(
       `pi-ai protocol "${api}" has no model listing this build can read; enter this provider's models by hand`,
       'DISCOVERY_UNSUPPORTED',
     )
   }
-  const url = listingUrl(request.baseURL, api)
+  const url = listingUrl(baseURL, api)
   // A key typed into the form wins: it may replace the stored key that is
   // failing. The stored profile is asked past the catalog and protocol checks,
   // and its credential resolver remains lazy so a typed key cannot fail over a
   // stored credential it supersedes. A route may still authenticate through a
   // deployment-owned Authorization header when neither key exists.
   const stored = storedProfile?.()
-  const supplied = request.apiKey ?? await stored?.resolveApiKey()
+  const supplied = draftKey ?? await stored?.resolveApiKey()
   const apiKey = supplied === undefined ? undefined : usableProbeKey(supplied)
   let response: Response
   try {
+    signal?.throwIfAborted()
     const headers = new Headers(stored?.headers === undefined ? undefined : Object.entries(stored.headers))
     headers.set('accept', 'application/json')
     if (api === 'anthropic-messages') {
@@ -383,10 +442,10 @@ export async function discoverModels(
     response = await fetch(url, {
       method: 'GET',
       headers,
-      ...request.signal === undefined ? {} : { signal: request.signal },
+      ...signal === undefined ? {} : { signal },
     })
   } catch (error: unknown) {
-    if (request.signal?.aborted) {
+    if (signal?.aborted) {
       throw new LlmError('model discovery aborted by caller', 'ABORTED', { cause: error })
     }
     throw new LlmError(`could not reach ${url}`, 'DISCOVERY_FAILED', { cause: error })
@@ -404,7 +463,7 @@ export async function discoverModels(
     // Cancellation during the body read rejects with the abort reason, which
     // may be any value; the caller gets the same coded failure it would have
     // for a cancellation before the request went out.
-    if (request.signal?.aborted) {
+    if (signal?.aborted) {
       throw new LlmError('model discovery aborted by caller', 'ABORTED', { cause: error })
     }
     throw error

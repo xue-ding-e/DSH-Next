@@ -146,14 +146,23 @@ function capacitySpelling(value: number | undefined): string {
   return value === undefined ? '' : formatCapacity(value)
 }
 
-/** Adopt a candidate, preserving disclosed capacities and input types. */
+/** Adopt a candidate, preserving disclosed capacities and capabilities. */
 function adopt(candidate: LlmDiscoveredModel): ModelDraft {
-  return {
+  return withDisclosedCapabilities({
     id: candidate.id,
     ...candidate.name === undefined ? {} : { name: candidate.name },
     ...candidate.contextWindow === undefined ? {} : { contextWindow: candidate.contextWindow },
     ...candidate.maxTokens === undefined ? {} : { maxTokens: candidate.maxTokens },
-    ...candidate.inputModalities === undefined ? {} : { input: [...candidate.inputModalities] },
+  }, candidate)
+}
+
+function withDisclosedCapabilities(model: ModelDraft, candidate: LlmDiscoveredModel): ModelDraft {
+  return {
+    ...model,
+    ...model['input'] === undefined && candidate.inputModalities !== undefined
+      ? { input: [...candidate.inputModalities] } : {},
+    ...model['reasoningEfforts'] === undefined && candidate.reasoningEfforts !== undefined
+      ? { reasoningEfforts: { ...candidate.reasoningEfforts } } : {},
   }
 }
 
@@ -273,7 +282,7 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
     () => new TextSearchIndex(candidates ?? [], candidate => ({ fuzzy: [candidate.id, candidate.name] })),
     [candidates],
   )
-  const listed = new Set(activeCandidates.map(candidate => candidate.id))
+  const listed = new Map(activeCandidates.map(candidate => [candidate.id, candidate]))
   // An unchecked candidate leaves the list. A row the listing does not name,
   // including a half-typed row without an id, is outside the picker and stays.
   const removedRows = new Set<number>()
@@ -292,7 +301,12 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
   const emptiesList = models.length > 0 && keptRows.length === 0 && addedRows.length === 0
 
   const adoptPicked = (): void => {
-    onChange([...keptRows, ...addedRows])
+    // Entries from the installed catalog already inherit capabilities from that catalog.
+    const adoptedRows = catalogProvider === undefined ? keptRows.map((model) => {
+      const candidate = listed.get(textOf(model, 'id'))
+      return candidate === undefined ? model : withDisclosedCapabilities(model, candidate)
+    }) : keptRows
+    onChange([...adoptedRows, ...addedRows])
     rowState.forget(removedRows)
     closePicker()
   }

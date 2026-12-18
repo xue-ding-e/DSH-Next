@@ -882,6 +882,41 @@ describe('endpoint interrogation', () => {
     ])
   })
 
+  it('adopts gateway capabilities for new rows and fills missing ones on existing rows', async () => {
+    const reasoningEfforts = { low: 'low', high: 'high', max: 'max' }
+    const input = ['text', 'image']
+    const discover = vi.fn(() => Promise.resolve(ok(['existing', 'manual', 'fresh'].map(id => ({
+      id, inputModalities: input, reasoningEfforts,
+    })))))
+    const { mutate } = await mountSection({
+      discover,
+      declaredRoutes: ['gateway'],
+      providers: { gateway: {
+        api: 'openai-completions',
+        baseURL: 'https://proxy.example/v1',
+        models: [
+          { id: 'existing', contextWindow: 111 },
+          { id: 'manual', input: ['text'], reasoningEfforts: { high: 'custom-high' } },
+        ],
+      } },
+    })
+    openEditor('gateway')
+
+    fireEvent.click(screen.getByText(en.fetchModels))
+    fireEvent.click(await screen.findByRole('checkbox', { name: /^fresh$/ }))
+    fireEvent.click(screen.getByText(en.fetchAdopt))
+    fireEvent.click(screen.getByText(en.apply))
+
+    await waitFor(() => { expect(mutate).toHaveBeenCalled() })
+    expect(firstMutate(mutate).ops).toContainEqual({
+      op: 'set', path: ['providers', 'gateway', 'models'], value: [
+        { id: 'existing', contextWindow: 111, input, reasoningEfforts },
+        { id: 'manual', input: ['text'], reasoningEfforts: { high: 'custom-high' } },
+        { id: 'fresh', input, reasoningEfforts },
+      ],
+    })
+  })
+
   it('removes an unchecked configured model and keeps one the provider does not list', async () => {
     const discover = vi.fn(() => Promise.resolve(ok([{ id: 'gone' }, { id: 'stays' }, { id: 'new' }])))
     const { mutate } = await mountSection({
