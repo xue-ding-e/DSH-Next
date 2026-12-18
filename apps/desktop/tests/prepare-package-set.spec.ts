@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { create } from 'tar'
 import { DESKTOP_HOST_RUNTIME_FILES, DESKTOP_PACKAGES_DIR } from '../src/core-package-set.ts'
 import {
   assertDesktopHostPackageFiles,
@@ -100,15 +100,18 @@ describe('desktop package-set selection', () => {
 })
 
 const macProvider = '@deepseek-ai/dsh-cua-macos'
+const windowsProvider = '@deepseek-ai/dsh-cua-windows'
 const cuaBundle = '@deepseek-ai/dsh-cua-bundle'
 const targetManifests = () => new Map<string, PackedDesktopPackage>([
   ['@deepseek-ai/dsh', packed('@deepseek-ai/dsh', { dependencies: { [cuaBundle]: '1.0.0' } })],
   ['@deepseek-ai/dsh-desktop-host', packed('@deepseek-ai/dsh-desktop-host')],
   [cuaBundle, packed(cuaBundle, {
-    optionalDependencies: { [macProvider]: '1.0.0' }, dependencies: { '@deepseek-ai/dsh-cua': '1.0.0' },
+    optionalDependencies: { [macProvider]: '1.0.0', [windowsProvider]: '1.0.0' },
+    dependencies: { '@deepseek-ai/dsh-cua': '1.0.0' },
   })],
   ['@deepseek-ai/dsh-cua', packed('@deepseek-ai/dsh-cua')],
   [macProvider, packed(macProvider, { os: ['darwin'] })],
+  [windowsProvider, packed(windowsProvider, { os: ['win32', 'linux'] })],
 ])
 
 it.each([
@@ -116,6 +119,7 @@ it.each([
 ] as const)('selects the CUA native tarball for target %s/%s independently of the host', (platform, arch, included) => {
   const selected = selectDesktopPackageClosure(targetManifests(), { platform, arch }).map(entry => entry.manifest.name)
   expect(selected.includes(macProvider)).toBe(included)
+  expect(selected.includes(windowsProvider)).toBe(platform === 'win32')
   expect(selected).toContain('@deepseek-ai/dsh-cua')
   expect(selected).toContain(cuaBundle)
 })
@@ -137,7 +141,9 @@ it.each([{ os: 'darwin' }, { cpu: [42] }])('rejects malformed platform constrain
   expect(() => selectDesktopPackageClosure(packages, { platform: 'win32', arch: 'x64' })).toThrow(/has invalid/u)
 })
 
-it('copies no macOS tarball into the Windows package set', () => {
+it.each([
+  undefined, 'dsh-cua-windows.exe', 'dsh-cua-windows.runtimeconfig.json', 'coreclr.dll',
+])('requires the self-contained Windows helper when setting up Desktop packages (omits %s)', (missing) => {
   const root = mkdtempSync(join(tmpdir(), 'desktop-platform-packages-'))
   onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })
   const inputs = join(root, 'inputs')
@@ -153,12 +159,26 @@ it('copies no macOS tarball into the Windows package set', () => {
         writeFileSync(join(folder, file), '')
       }
     }
-    execFileSync('tar', ['-czf', join(inputs, `${stem}.tgz`), '-C', join(folder, '..'), 'package'])
+    if (name === windowsProvider) {
+      const helper = join(folder, 'native', 'bin', 'win-x64')
+      mkdirSync(helper, { recursive: true })
+      for (const file of ['dsh-cua-windows.exe', 'dsh-cua-windows.dll', 'dsh-cua-windows.deps.json',
+        'dsh-cua-windows.runtimeconfig.json', 'hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll']) {
+        if (file !== missing) writeFileSync(join(helper, file), 'fixture')
+      }
+    }
+    create({ file: join(inputs, `${stem}.tgz`), cwd: join(folder, '..'), gzip: true, sync: true }, ['package'])
   }
   const output = join(root, 'output')
-  prepareDesktopPackageSet([inputs], output, { platform: 'win32', arch: 'x64' })
-  expect(readdirSync(join(output, DESKTOP_PACKAGES_DIR))).not.toContain('dsh-cua-macos.tgz')
+  const prepareWindows = () => { prepareDesktopPackageSet([inputs], output, { platform: 'win32', arch: 'x64' }) }
+  if (missing === undefined) {
+    prepareWindows()
+    expect(readdirSync(join(output, DESKTOP_PACKAGES_DIR))).toContain('dsh-cua-windows.tgz')
+    expect(readdirSync(join(output, DESKTOP_PACKAGES_DIR))).not.toContain('dsh-cua-macos.tgz')
+  } else {
+    expect(prepareWindows).toThrow(`package/native/bin/win-x64/${missing}`)
+  }
   prepareDesktopPackageSet([inputs], output, { platform: 'darwin', arch: 'arm64' })
   expect(readFileSync(join(output, DESKTOP_PACKAGES_DIR, 'dsh-cua-macos.tgz')))
     .toEqual(readFileSync(join(inputs, 'dsh-cua-macos.tgz')))
-})
+}, 20_000)

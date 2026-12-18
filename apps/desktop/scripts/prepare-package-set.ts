@@ -28,6 +28,8 @@ import { tarballFiles } from '../../../scripts/release/tarball.ts'
 import { desktopTargetPlatform, resolveDesktopBuildTarget, resolveDesktopTargetBuildPaths } from './desktop-build-paths.mjs'
 
 const DSH_PACKAGE = '@deepseek-ai/dsh'
+const CUA_BUNDLE = '@deepseek-ai/dsh-cua-bundle'
+const WINDOWS_CUA_PROVIDER = '@deepseek-ai/dsh-cua-windows'
 const ROOT_PACKAGES = [DSH_PACKAGE, DESKTOP_HOST_PACKAGE] as const
 const APP_ROOT = resolve(import.meta.dirname, '..')
 const REPOSITORY_ROOT = resolve(APP_ROOT, '..', '..')
@@ -143,7 +145,7 @@ export function assertDesktopHostPackageFiles(files: readonly string[]): void {
 }
 
 /**
- * Prepare a package set from release tarball directories.
+ * Prepare a package set from release tarball directories after checking the private Host and bundled Windows helper files.
  * @param inputs - Release tarball directories.
  * @param output - Destination package-set directory.
  * @param target - Platform and architecture of the installer payload.
@@ -155,6 +157,17 @@ export function prepareDesktopPackageSet(
   const host = selected.find(packed => packed.manifest.name === DESKTOP_HOST_PACKAGE)
   if (host === undefined) throw new Error(`desktop package set: selected closure omits ${DESKTOP_HOST_PACKAGE}`)
   assertDesktopHostPackageFiles(tarballFiles(host.tarball))
+  if (target.platform === 'win32' && selected.some(packed => packed.manifest.name === CUA_BUNDLE)) {
+    const provider = selected.find(packed => packed.manifest.name === WINDOWS_CUA_PROVIDER)
+    if (provider === undefined) throw new Error(`desktop package set: selected closure omits ${WINDOWS_CUA_PROVIDER}`)
+    const files = new Set(tarballFiles(provider.tarball))
+    const directory = `package/native/bin/win-${target.arch}`
+    for (const name of ['dsh-cua-windows.exe', 'dsh-cua-windows.dll', 'dsh-cua-windows.deps.json',
+      'dsh-cua-windows.runtimeconfig.json', 'hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll']) {
+      const file = `${directory}/${name}`
+      if (!files.has(file)) throw new Error(`desktop package set: ${WINDOWS_CUA_PROVIDER} tarball omits required file: ${file}`)
+    }
+  }
   rmSync(output, { recursive: true, force: true })
   const packageDir = join(output, DESKTOP_PACKAGES_DIR)
   mkdirSync(packageDir, { recursive: true })

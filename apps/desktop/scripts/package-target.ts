@@ -502,6 +502,11 @@ export async function packageTarget(
     catch (error) { preparationFailure ??= { error }; throw error }
   }
   const pack = async (): Promise<void> => {
+    if (target.platform === 'win32') {
+      await executePreparation([
+        '--dir', 'packages/experimental/cua-windows', 'run', `build:native:${target.arch}`, '-p:RestoreLockedMode=true',
+      ], buildEnv, REPOSITORY_ROOT)
+    }
     await executePreparation([
       ...(invocation.unsigned
         ? ['exec', 'tsx', 'apps/desktop/scripts/pack-local-packages.ts']

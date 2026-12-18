@@ -78,6 +78,18 @@ async function probeWindowsInstallerToolchain(environment: NodeJS.ProcessEnv): P
   return failures
 }
 
+async function probeWindowsCuaSdk(environment: NodeJS.ProcessEnv): Promise<DesktopToolchainProbeFailure[]> {
+  const tool = 'dotnet'
+  try {
+    const { stdout } = await run(tool, ['--version'], { env: scrubWindowsSigningEnvironment(environment), windowsHide: true, timeout: 20_000 })
+    const major = /^([0-9]+)\./u.exec(stdout.trim())?.[1]
+    if (major !== undefined && Number(major) >= 10) return []
+    return [{ tool, detail: 'Windows Computer Use packaging requires .NET SDK 10 or later on PATH' }]
+  } catch (error) {
+    return [{ tool, detail: `Windows Computer Use packaging requires the .NET SDK on PATH: ${error instanceof Error ? error.message : String(error)}` }]
+  }
+}
+
 /**
  * Probe every external tool one packaging run needs.
  * @param platform - Target platform; a Windows target already requires a Windows build host.
@@ -91,7 +103,9 @@ export async function probeDesktopToolchain(
   const failures: DesktopToolchainProbeFailure[] = []
   const tar = await probeTar()
   if (tar !== undefined) failures.push({ tool: 'tar', detail: tar })
-  if (platform === 'win32') failures.push(...await probeWindowsInstallerToolchain(environment))
+  if (platform === 'win32') {
+    failures.push(...await probeWindowsInstallerToolchain(environment), ...await probeWindowsCuaSdk(environment))
+  }
   return failures
 }
 

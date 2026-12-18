@@ -33,6 +33,7 @@ afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks() })
 const environment = { DSH_DESKTOP_APP_ID: 'com.example.test', DSH_DESKTOP_AUTO_UPDATE_ENV: 'test',
   DOWNLOAD_TEST_ORIGIN: 'https://updates.example.com', DOWNLOAD_TEST_RELEASE_ID: '0123456789abcdef0123456789abcdef',
   DSH_DESKTOP_WINDOWS_TOKEN_PIN: 'fixture-pin', DSH_DESKTOP_WINDOWS_SIGNATURE_CACHE_CONCURRENCY: '2' }
+const buildWindowsCua = '--dir packages/experimental/cua-windows run build:native:x64 -p:RestoreLockedMode=true'
 
 function supervisor(failure?: string) {
   vi.stubEnv('npm_execpath', 'fixture-pnpm.cjs')
@@ -212,6 +213,35 @@ it.each(['preflight:windows-signing', 'run build:official', 'run build:native --
   expect(writeFileSync).not.toHaveBeenCalled()
 })
 
+it('waits for the Windows Computer Use helper before packing Desktop tarballs', async () => {
+  const { run, stages } = supervisor()
+  const helper = Promise.withResolvers<undefined>()
+  run.run.mockImplementation(async (stage) => {
+    stages.push(stage)
+    if (stage === buildWindowsCua) await helper.promise
+  })
+  const operation = packageTarget(parseDesktopPackageInvocation(['win-x64', '--next', '--unsigned'], 'win32', 'x64'), environment, run)
+  const outcome = operation.then(() => undefined, (error: unknown) => error)
+  try {
+    await vi.waitFor(() => { expect(stages).toContain(buildWindowsCua) })
+    expect(stages.some(stage => stage.includes('pack-local-packages.ts'))).toBe(false)
+    helper.resolve(undefined)
+    expect(await outcome).toBeUndefined()
+    expect(stages.some(stage => stage.includes('pack-local-packages.ts'))).toBe(true)
+  } finally {
+    helper.resolve(undefined)
+    await outcome
+  }
+})
+
+it('stops Windows packaging when the Computer Use helper cannot build', async () => {
+  const { run, stages } = supervisor(buildWindowsCua)
+  const invocation = parseDesktopPackageInvocation(['win-x64', '--unsigned'], 'win32', 'x64')
+  await expect(packageTarget(invocation, environment, run)).rejects.toThrow('stage refused')
+  expect(stages).toContain(buildWindowsCua)
+  expect(stages.some(stage => stage.includes('pack-local-packages.ts') || stage.includes('electron-builder'))).toBe(false)
+})
+
 it.each(['--unsigned', '--prepare-only'])('keeps %s hardware-free and creates no release record', async (mode) => {
   const { run, stages } = supervisor()
   await packageTarget(parseDesktopPackageInvocation(['win-x64', mode], 'win32', 'x64'), environment, run)
@@ -245,6 +275,7 @@ it.each(['mac-arm64', 'mac-x64', 'win-x64'] as const)('selects branding from the
     expect(build).toBe(unsigned ? 'run build --profile local' : 'run build:official')
     expect(stages.some(stage => stage.startsWith('exec tsx apps/desktop/scripts/pack-local-packages.ts'))).toBe(unsigned)
     expect(stages.some(stage => stage.startsWith('run release:pack --family dsh'))).toBe(!unsigned)
+    expect(stages.includes(buildWindowsCua)).toBe(target === 'win-x64')
   }
 })
 
@@ -262,8 +293,8 @@ it.each([
   await expect(packageTarget(invocation, environment, run)).rejects.toThrow('stage refused')
   const failedAt = stages.findIndex(stage => stage.startsWith(failure))
   expect(failedAt).toBeGreaterThanOrEqual(0)
-  expect(stages.slice(failedAt + 1)).toEqual(
-    target === 'win-x64' && failure.startsWith('exec tsx') ? ['run prepare:runtime'] : [])
+  expect(stages.includes('run prepare:runtime')).toBe(target === 'win-x64' && failure.startsWith('exec tsx'))
+  expect(stages.slice(failedAt + 1).filter(stage => stage !== 'run prepare:runtime')).toEqual([])
   expect(stages.some(stage => stage.startsWith('--dir apps/desktop-host pack'))).toBe(false)
   expect(writeFileSync).not.toHaveBeenCalled()
 })

@@ -1,7 +1,7 @@
 /** Exercise filtered Desktop native and HTML dependencies under its Electron Node runtime. */
 
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -132,6 +132,17 @@ function checkHtml() {
   assert.match(markdown, /\| x\s+\| 7\s+\|/u)
 }
 
+/** Load the installed apphost and its .NET runtime without starting a desktop connection. */
+function checkWindowsComputerUse() {
+  const provider = dirname(requireRuntime.resolve('@deepseek-ai/dsh-cua-windows/package.json'))
+  const unpacked = provider.replace(/([\\/])app\.asar(?=[\\/])/u, '$1app.asar.unpacked')
+  const executable = join(unpacked, 'native', 'bin', `win-${process.arch}`, 'dsh-cua-windows.exe')
+  const result = spawnSync(executable, [], { encoding: 'utf8', timeout: 10_000, windowsHide: true })
+  if (result.error) throw result.error
+  assert.ok(result.status !== null && result.status !== 0, 'The helper rejects a launch without provider arguments')
+  assert.match(result.stderr, /^INVALID_ARGUMENT: The helper must be launched by the dsh Windows provider\s*$/u)
+}
+
 try {
   const builtin = requireRuntime('node-addon-require-builtin')
   assert.equal(typeof builtin.requireBuiltin('internal/modules/esm/loader').getOrInitializeCascadedLoader, 'function')
@@ -147,6 +158,10 @@ try {
   await checkPty()
   console.error('runtime payload: search')
   await checkSearch()
+  if (process.platform === 'win32' && descriptor.sharedPackages.some(entry => entry.name === '@deepseek-ai/dsh-cua-bundle')) {
+    console.error('runtime payload: Windows Computer Use')
+    checkWindowsComputerUse()
+  }
   console.error('runtime payload: checks complete; awaiting process exit')
 } finally {
   // This private tree contains only fixture files; Windows may release handles after terminal exit.
