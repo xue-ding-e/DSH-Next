@@ -1,6 +1,6 @@
 ---
 name: dsh-client-ui-ux
-description: Design and review DeepSeek Harness user-visible UI changes: visual tokens, reusable components, Lexical editor focus, alignment, spacing, geometry, interaction, conversation drag feedback, native desktop notifications, overlay and menu safety, platform adaptation, loading states, error placement, and packaged Desktop build identity. Use before changing UI in client, experimental, or app packages; verify affected rendered results before handoff.
+description: "Design and review DeepSeek Harness user-visible UI changes: visual tokens, reusable components, Lexical editor focus, alignment, spacing, geometry, interaction, conversation drag feedback, native desktop notifications, overlay and menu safety, platform adaptation, loading states, error placement, and packaged Desktop build identity. Use before changing UI in client, experimental, or app packages; verify affected rendered results before handoff."
 ---
 
 # DeepSeek Harness UI development
