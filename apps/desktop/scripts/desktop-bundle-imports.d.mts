@@ -10,6 +10,8 @@ export interface BundleImportPolicy {
    * the modules listed in `packages`.
    */
   readonly nodeBuiltins: boolean
+  /** Only JavaScript file copied for this isolated entry. */
+  readonly standaloneFile?: string
 }
 
 /**

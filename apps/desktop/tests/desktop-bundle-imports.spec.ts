@@ -60,6 +60,7 @@ describe('desktop bundle imports', () => {
 describe('packaged imports plugin', () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-desktop-bundle-imports-'))
   const entries = {
+    relative: ['export { helper } from "./missing.js";'],
     static: ['import { app } from "electron";', 'import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";', 'export const home = resolveDshHome(app);'],
     dynamic: ['import { app } from "electron";', 'export const home = () => import("@deepseek-ai/dsh-home-paths").then(m => m.resolveDshHome(app));'],
     require: ['import { app } from "electron";', 'export const home = () => require("@deepseek-ai/dsh-home-paths").resolveDshHome(app);'],
@@ -85,6 +86,36 @@ describe('packaged imports plugin', () => {
       await bundle.close()
     }
   }
+
+  it('rejects a shared chunk when only one launcher file will be copied', async () => {
+    writeFileSync(join(root, 'shared.js'), 'export const identity = Math.random()')
+    const input = ['launcher', 'manager'].map((name) => {
+      const path = join(root, name + '.js')
+      writeFileSync(path, 'export { identity } from "./shared.js"')
+      return path
+    })
+    const policy = { packages: new Set<string>(), nodeBuiltins: true, standaloneFile: 'launcher.js' }
+    const build = async (entries: string[]) => {
+      const bundle = await Rolldown.rolldown({
+        input: entries, platform: 'node', logLevel: 'silent', plugins: [packagedImportsPlugin(policy)],
+      })
+      try {
+        return await bundle.generate({ format: 'esm', entryFileNames: '[name].js' })
+      } finally {
+        await bundle.close()
+      }
+    }
+    await expect(build(input)).rejects.toThrow(/launcher\.js must ship alone/u)
+    expect((await build(input.slice(0, 1))).output.map(item => item.fileName)).toEqual(['launcher.js'])
+    const dynamic = join(root, 'launcher.js')
+    writeFileSync(dynamic, 'export const start = () => import("./shared.js")')
+    await expect(build([dynamic])).rejects.toThrow(/launcher\.js must ship alone/u)
+  })
+
+  it('does not allow a copied launcher to resolve a relative external at runtime', async () => {
+    const standalone = { packages: new Set<string>(), nodeBuiltins: true, standaloneFile: 'relative.js' }
+    await expect(generate('relative', standalone)).rejects.toThrow(/relative\.js cannot load adjacent files: .*missing\.js/u)
+  })
 
   const unshipped = /imports @deepseek-ai\/dsh-home-paths, which the packaged application does not ship/u
 

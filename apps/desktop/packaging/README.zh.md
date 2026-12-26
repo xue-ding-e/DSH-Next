@@ -57,6 +57,8 @@ Next 安装包通过 `electron-updater` 检查 `xue-ding-e/DSH-Next` 的公开 G
 
 `electron-builder` 只为拥有更新器的打包目标写入 `app-update.yml`，因此 `--dir` 构建装出的应用会报告自己没有打包更新源并拒绝所有检查。Next 因此在 `afterPack` 中为每个目标（包括后续用于封安装包的目录构建）把 GitHub feed 封入 `resources`，使本机构建与发布产物走同一条自动更新路径。该钩子校验既有文件而非重写，因此不会与本次运行发布的 feed 产生分歧。
 
+[Next CLI 启动入口](../src/next-cli-entry.ts)位于 `app.asar/lib`，[命令管理器](../src/command-manager-entry.ts)从 `runtime/cli` 运行。二者分别构建成内联依赖的独立文件。桌面构建会拒绝额外的 JavaScript 分块，[候选验证](../../../.github/validation/next-command-bundles.test.mjs)会把两个文件分别放入各自的安装目录结构中执行。
+
 手动触发 [Next 验证](../../../.github/workflows/next-sync-validation.yml)并启用 `verify_package` 时，一次性 Windows 运行器会构建候选，验证安装、升级、修复、卸载和打包后更新重试。该作业只有仓库读取权限，不发布版本。Windows 验证还会编译 x64 应用捕获辅助程序，核对架构、文件摘要及 SDK 版本。预期普通卸载成功却收到非零退出码时，日志会记录测试语言、模式和可用的清理诊断。
 
 Next Windows 发布流程在推送到 `main` 时运行，也可从 `main` 手动触发并传入完整的 `source_sha`。省略时使用事件提交。工作流只构建当前分支尖端，并在发布前再次检查。检出、发布说明与标签都指向这个提交。新草稿版本由产品版本、UTC 日期和 Actions 运行编号组成。安装包、校验和与更新清单上传齐全后，预发布版本才会公开。重试会沿用草稿版本，或继续为已公开的同一 alpha 发布 RC 清单。两者均公开后，重复运行会跳过构建。见 [Next Windows 发布工作流](../../../.github/workflows/next-release.yml)。

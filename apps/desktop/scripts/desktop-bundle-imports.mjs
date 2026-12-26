@@ -24,6 +24,7 @@ import { isAbsolute, relative } from 'node:path'
 /**
  * Bare specifiers one Desktop bundle may leave for the runtime to resolve.
  * @typedef {object} BundleImportPolicy
+ * @property {string} [standaloneFile] - Only JavaScript file copied for this isolated entry.
  * @property {ReadonlySet<string>} packages - Package names present at runtime, matched by package name so subpaths pass.
  * @property {boolean} nodeBuiltins - Whether Node builtins resolve at runtime (true for the Electron main process; false for sandboxed preloads, whose `require` polyfill offers only the modules listed in `packages`).
  */
@@ -76,6 +77,18 @@ export function packagedImportsPlugin(policy) {
   const allowed = [...policy.packages].join(', ') + (policy.nodeBuiltins ? ', and Node builtins' : '')
   return {
     name: 'desktop-packaged-imports',
+    generateBundle(_options, bundle) {
+      if (!policy.standaloneFile) return
+      const chunks = Object.values(bundle).filter(output => output.type === 'chunk')
+      const entry = chunks[0]
+      if (chunks.length !== 1 || !entry.isEntry || entry.fileName !== policy.standaloneFile) {
+        this.error(`desktop bundle: ${policy.standaloneFile} must ship alone. Emitted: ${chunks.map(chunk => chunk.fileName).join(', ')}`)
+      }
+      const adjacent = [...entry.imports, ...entry.dynamicImports].filter(specifier => !isBuiltin(specifier))
+      if (adjacent.length) {
+        this.error(`desktop bundle: ${entry.fileName} cannot load adjacent files: ${adjacent.join(', ')}`)
+      }
+    },
     moduleParsed(info) {
       const external = [...info.importedIds, ...info.dynamicallyImportedIds].filter(isBareSpecifier)
       const offending = unpackagedImports(external, policy)

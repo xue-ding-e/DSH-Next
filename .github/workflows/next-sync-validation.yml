@@ -80,9 +80,12 @@ jobs:
           pnpm run release:verify --family dsh
           pnpm run build:artifacts --serial
           pnpm run build:check --serial
+      - name: Run the emitted launchers in their isolated install directories
+        run: node --test .github/validation/next-command-bundles.test.mjs
       - name: Verify retained Next behavior with synthetic fixtures
         run: >-
           pnpm exec vitest run
+          apps/desktop/tests/desktop-bundle-imports.spec.ts
           packages/core/session-store/tests/append.spec.ts
           packages/core/session/tests/conversation.spec.ts
           packages/core/session-store/tests/conversation-append.spec.ts

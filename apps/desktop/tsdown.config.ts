@@ -43,20 +43,20 @@ export default defineConfig([
     outDir: 'lib', format: ['esm'], platform: 'node', target: 'es2024',
     fixedExtension: false, dts: false, clean: false, codeSplitting: false,
   },
-  {
-    entry: ['lib/types/command-manager-entry.js', 'lib/types/next-cli-entry.js'],
-    plugins: [packagedImportsPlugin({ packages: new Set(), nodeBuiltins: true })],
+  // Each launcher is copied to a different directory. Separate builds keep shared dependencies inside each file.
+  ...(['command-manager-entry', 'next-cli-entry'] as const).map(name => ({
+    entry: [`lib/types/${name}.js`],
+    plugins: [packagedImportsPlugin({ packages: new Set<string>(), nodeBuiltins: true, standaloneFile: `${name}.js` })],
     outDir: 'lib',
-    format: ['esm'],
-    platform: 'node',
+    format: 'esm' as const,
+    platform: 'node' as const,
     target: 'es2024',
     fixedExtension: false,
     dts: false,
     clean: false,
     codeSplitting: false,
-    // The standalone entries have no node_modules; inline even production dependencies.
     deps: { alwaysBundle: ['@deepseek-ai/dsh-atomic-write', '@deepseek-ai/dsh-error', '@deepseek-ai/dsh-home-paths'] },
-  },
+  })),
   {
     entry: ['lib/types/main.js'],
     plugins: [packagedImportsPlugin(mainProcessImports)],
