@@ -207,13 +207,27 @@ function Describe-ReportFiles([string]$Path) {
         "'$directory' contains $listing"
     }
 }
+function Get-UninstallerReportSummary([int]$WorkerId) {
+    $file = Join-Path $env:TEMP ("DeepSeek-Harness-uninstall-$WorkerId.txt")
+    try {
+        $lines = Get-Content -LiteralPath $file -Encoding UTF8 -ErrorAction Stop
+    } catch {
+        return "No readable report at $file ($($_.Exception.GetType().Name))"
+    }
+    $facts = @($lines | Where-Object { $_ -match '^(?:\[failed\] |Win32: [0-9]+|Removal not confirmed;)' } | Select-Object -First 8)
+    if ($facts.Count -eq 0) { return "No failure details in $file" }
+    return ($facts -join ' | ')
+}
 function Wait-Exit([string]$Mode = 'installation takeover') {
     $workerId = $process.Id
     if (-not $process.WaitForExit(30000)) { $process.Kill(); $process.WaitForExit(); throw "Uninstaller PID $workerId timed out in $Mode." }
     $exitCode = $process.ExitCode
     $process.Dispose()
     $script:process = $null
-    if ($exitCode -ne 0) { throw "Uninstaller PID $workerId exited with $exitCode in $Mode." }
+    if ($exitCode -ne 0) {
+        $reason = Get-UninstallerReportSummary $workerId
+        throw "Uninstaller PID $workerId exited with $exitCode in $Mode ($Language). $reason"
+    }
     # The NSIS uninstaller can hand its section to a temporary copy.
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while (Test-Path -LiteralPath $installPath) {
@@ -386,7 +400,10 @@ try {
         if ($mode -eq 'main-locked') {
             if (-not $process.WaitForExit(30000) -or $process.ExitCode -ne 2) { throw 'Locked main executable did not stop uninstall' }
             $report = Get-Content (Join-Path $env:TEMP ("DeepSeek-Harness-uninstall-" + $process.Id + '.txt')) -Raw
-            if (-not $report.Contains($ProductName + '.exe') -or -not $report.Contains('32')) { throw 'Locked executable missing from report' }
+            $summary = Get-UninstallerReportSummary $process.Id
+            if (-not $report.Contains($ProductName + '.exe') -or $summary -notmatch 'Win32: 32\b') {
+                throw "Locked executable missing from report. $summary"
+            }
             if (-not (Test-Path -LiteralPath (Join-Path $installPath ('Uninstall ' + $ProductName + '.exe')))) { throw 'Retry uninstaller was removed' }
             if ((Get-ItemProperty -LiteralPath $arpKey).InstallLocation.TrimEnd('\') -ne $installPath) { throw 'Retry uninstall entry was changed' }
             if ((Get-InstallFileDigest $application) -cne $applicationHash -or
