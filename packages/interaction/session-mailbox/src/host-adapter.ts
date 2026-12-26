@@ -1,4 +1,5 @@
 /** Internal Host adapter: explicit queue-only selection, read-only lifecycle probes, private-root ownership. */
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { mkdir, lstat, realpath } from 'node:fs/promises'
@@ -37,11 +38,11 @@ export interface HostMailboxConfig {
 }
 
 /** A mutation was accepted, but current authority no longer permits exposing its result. */
-export class MailboxOutcomeUnavailableError extends Error {
+export class MailboxOutcomeUnavailableError extends HarnessError {
   /** The operation must be reconciled through a fresh authorized selection, not retried as a new request. */
-  readonly code = 'outcome-unavailable'
+  override readonly code = 'outcome-unavailable'
   constructor() {
-    super('Mailbox operation may have committed; select it again with the same operation identity (send requestId or acknowledgement receipt id) to reconcile. No result content is available.')
+    super('Mailbox operation may have committed; select it again with the same operation identity (send requestId or acknowledgement receipt id) to reconcile. No result content is available.', 'outcome-unavailable')
     this.name = 'MailboxOutcomeUnavailableError'
   }
 }

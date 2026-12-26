@@ -1,14 +1,19 @@
 /** Per-tab retry identity storage. Only user-entered drafts, never capabilities, are retained. */
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import type { MailboxIdentity } from '@deepseek-ai/dsh-api-session-mailbox-controller/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
 /** Browser retry-state failures are distinct from an unknown network mutation outcome. */
-export class MailboxDraftError extends Error {}
+export class MailboxDraftError extends HarnessError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, 'MAILBOX_DRAFT_UNAVAILABLE', options)
+  }
+}
 function access<T>(operation: () => T): T {
   try { return operation() } catch (error) {
     if (error instanceof MailboxDraftError) throw error
-    throw new MailboxDraftError('Mailbox retry state is unavailable')
+    throw new MailboxDraftError('Mailbox retry state is unavailable', { cause: error })
   }
 }
 
@@ -50,7 +55,7 @@ export function sessionDraftStore(storage: Pick<Storage, 'getItem' | 'setItem'>,
     const raw = access(() => storage.getItem(key))
     if (raw === null) return []
     if (raw.length > 1_100_000) throw new MailboxDraftError('Mailbox retry state is unavailable')
-    const parsed: unknown = access(() => JSON.parse(raw))
+    const parsed = access((): unknown => JSON.parse(raw))
     if (!Array.isArray(parsed) || parsed.length > 32) throw new MailboxDraftError('Mailbox retry state is unavailable')
     const values: readonly unknown[] = parsed
     const rows: MailboxDraft[] = []

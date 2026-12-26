@@ -20,7 +20,7 @@ import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { vi } from 'vitest'
 import { assertWorkspaceOutsideTemp, outsideTempWorkspaceParent } from '../../../../scripts/snapshot-workspace-parent.ts'
-import { createSessionTestController } from './test-remote.ts'
+import { createSessionTestController, mountTestPersistence } from './test-remote.ts'
 import { TYPERT } from '../lib/typert.host.js'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
@@ -50,6 +50,7 @@ export async function rootPermissionsFixture(scopedPolicy = false) {
   await ctx.plugin(TypertRegistry)
   ctx.typert.register(validateTypertManifest('@deepseek-ai/dsh-api-session-controller', TYPERT))
   await mountAgentLoopTestDependencies(ctx)
+  await mountTestPersistence(ctx)
   await ctx.plugin(RemoteAccess)
   await ctx.plugin(Gateway)
   await ctx.plugin(SandboxPolicy, { mode: 'workspace-write', workspaceRoot: primary })

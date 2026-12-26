@@ -1,5 +1,5 @@
 /** Conversation-header entry using the current Host catalog and generated Remote contribution. */
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-client-connection/client'
@@ -51,23 +51,25 @@ function MailboxAction({ sessionId, useSessions, t, openPanel, onReset }: Props)
     if (session === undefined || session.blank || session.origin === 'subagent' || session.formatStatus === 'migration-required') return []
     return [{ id, title: session.displayTitle }]
   }))
+  const close = useCallback(() => { setPanel(undefined) }, [])
+  const open = useCallback(() => {
+    if (opening.current) return
+    opening.current = true
+    const selectedEpoch = epoch.current
+    setFailed(false)
+    void openPanel().then((result) => {
+      if (epoch.current === selectedEpoch) setPanel(result)
+    }).catch(() => {
+      if (epoch.current === selectedEpoch) setFailed(true)
+    }).finally(() => {
+      if (epoch.current === selectedEpoch) opening.current = false
+    })
+  }, [openPanel])
   return <>
-    <Button size="sm" onClick={() => {
-      if (opening.current) return
-      opening.current = true
-      const selectedEpoch = epoch.current
-      setFailed(false)
-      void openPanel().then((result) => {
-        if (epoch.current === selectedEpoch) setPanel(result)
-      }).catch(() => {
-        if (epoch.current === selectedEpoch) setFailed(true)
-      }).finally(() => {
-        if (epoch.current === selectedEpoch) opening.current = false
-      })
-    }}>{t('title')}</Button>
+    <Button size="sm" onClick={open}>{t('title')}</Button>
     {failed && <span role="status">{t('unavailable')}</span>}
     {panel && <MailboxDialog key={sessionId} sessionId={sessionId} targets={targets}
-      remote={panel.mailbox} drafts={panel.drafts} t={t} close={() => { setPanel(undefined) }} />}
+      remote={panel.mailbox} drafts={panel.drafts} t={t} close={close} />}
   </>
 }
 
@@ -75,7 +77,7 @@ function MailboxAction({ sessionId, useSessions, t, openPanel, onReset }: Props)
 export async function apply(ctx: Context): Promise<void> {
   const dispose = await ctx.remote.$mount(mailboxRemote)
   ctx.effect(() => dispose, 'session-mailbox: Remote contribution')
-  ctx.inject(['remote.sessionMailbox'], mountMailbox)
+  ctx.inject(['remote:sessionMailbox'], mountMailbox)
 }
 
 function mountMailbox(ctx: Context): void {
@@ -99,7 +101,7 @@ function mountMailbox(ctx: Context): void {
     return { mailbox, drafts }
   }
   ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
-    name: 'conversation.session.header.actions', id: 'session-mailbox', order: -10, locale: NS,
+    name: 'conversation.session.header.actions', id: 'session-mailbox', order: -20, locale: NS,
     inject: () => ({ openPanel, onReset: (callback: () => void) => ctx.on('connection/reset', callback) }),
   }, MailboxAction))
 }

@@ -1,10 +1,13 @@
+import { createTestAgent } from '@deepseek-ai/dsh-agent-loop-testkit'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import AgentPresets from '@deepseek-ai/dsh-agent-preset-registry'
 import LlmRuntime, { createUserMessage, type GenerateOptions, type Message, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore, { type SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { type SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
@@ -30,12 +33,13 @@ async function harness(adapter: MockAdapter): Promise<Context> {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await ctx.plugin(PlanModeController, PLAN_CONFIG)
   ctx.llm.registerAdapter(['mock'], adapter)
   for (const name of ['read', 'write']) {
@@ -100,7 +104,7 @@ describe('plan mode through the agent loop', () => {
       textResponse('Noted in the plan.'),
     ])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('it-plan-seed'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('it-plan-seed'), { provider: 'mock', model: 'mock' })
     // Selected while idle: the mode commits immediately, before the first assembly.
     ctx.planMode.set(agent, true)
 
@@ -138,7 +142,7 @@ describe('plan mode through the agent loop', () => {
       textResponse('Second turn, plan mode.'),
     ])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('it-plan-flip'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('it-plan-flip'), { provider: 'mock', model: 'mock' })
 
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } }))
     await waitForIdle(ctx, agent)
@@ -183,9 +187,9 @@ describe('plan mode through the agent loop', () => {
       textResponse('Entered plan mode on the next step.'),
     ])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('it-plan-retry-flip'), { provider: 'mock', model: 'mock' })
-    ctx.on('agent/request-error', async ({ agent: subject }, next) => {
-      if (subject !== agent) return next()
+    const agent = await createTestAgent(ctx, brandString<SessionId>('it-plan-retry-flip'), { provider: 'mock', model: 'mock' })
+    ctx.on('agent/request-finish', async ({ agent: subject, reason }, next) => {
+      if (subject !== agent || reason.kind !== 'error') return next()
       ctx.planMode.set(agent, true)
       return { kind: 'retry' }
     })
@@ -233,7 +237,7 @@ describe('plan mode through the agent loop', () => {
       textResponse('Entered plan mode on the next accepted step.'),
     ])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('it-plan-rejected-step'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('it-plan-rejected-step'), { provider: 'mock', model: 'mock' })
     // The selection arrives while the first step's tool runs, so it waits for a pre-step.
     ctx.tools.register(defineContentToolFixture({
       name: 'select_plan',
@@ -273,7 +277,7 @@ describe('plan mode through the agent loop', () => {
   it('introduces policy once and sends only status on exit and reentry', async () => {
     const adapter = new MockAdapter(Array.from({ length: 3 }, () => textResponse('ok')))
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('plan-status-cycle'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('plan-status-cycle'), { provider: 'mock', model: 'mock' })
     for (const active of [true, false, true]) {
       ctx.planMode.set(agent, active)
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'continue' }], source: { kind: 'user' } }))
@@ -299,7 +303,7 @@ describe('plan mode through the agent loop', () => {
     const ctx = await harness(adapter)
     await ctx.plugin(UserQuestionService)
     ctx.on('user-questions/request', () => Promise.reject(new UserQuestionError('the user cancelled ask_user_question', 'ASK_CANCELLED')))
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('it-plan-dismiss'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('it-plan-dismiss'), { provider: 'mock', model: 'mock' })
     ctx.planMode.set(agent, true)
 
     const idle = waitForIdle(ctx, agent)
@@ -325,12 +329,13 @@ describe('plan mode in agent presets', () => {
     ctx.loader.builtins.planMode = PlanModeController
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(AgentRegistry)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     await ctx.plugin(AgentPresets, { default: 'first' })
     for (const id of ['first', 'second']) {
       await ctx.plugin({ inject: ['agentPresets'], async* apply(owner: Context) {

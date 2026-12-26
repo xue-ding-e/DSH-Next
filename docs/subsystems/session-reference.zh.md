@@ -135,7 +135,7 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 
 ### `ctx.fileReferences` — `FileReferenceService` (abstract seam)
 
-Host capability for cancellable file-reference discovery.
+Host capability for cancellable file-reference discovery. The seam owns the `fileReferences` Remote namespace, so every provider exports it.
 
 ```ts cordis-catalog
 /**
@@ -171,19 +171,7 @@ listWorkingDirectory(_agent: Agent, _query: string, _signal: AbortSignal): Promi
  * @returns deterministic path-only candidates.
  */
 abstract list( agent: Agent, query: string, signal: AbortSignal, ): Promise<FileReferenceCandidate[]>
-```
 
-Types: [Agent](core.zh.md)
-
-Source: [`packages/context/file-reference/src/index.ts`](../../packages/context/file-reference/src/index.ts)
-
-<a id="ctxsessionfilereferences--sessionfilereferences"></a>
-
-### `ctx.sessionFileReferences` — `SessionFileReferences`
-
-Host Remote adapter over the composed file-reference provider.
-
-```ts cordis-catalog
 /**
  * Resolve a path-only drag through both Sessions' current file discovery scopes.
  * No file bytes are read, uploaded, or granted additional tool access.
@@ -197,19 +185,18 @@ Host Remote adapter over the composed file-reference provider.
 @Remote async resolveDrop( agent: Agent, sourceSessionId: SessionId, path: string, kind: 'file' | 'directory', signal: AbortSignal, ): Promise<FileReferenceCandidate>
 
 /**
- * List file and directory candidates for the Agent's working directory.
- * Authenticated owners may also discover confirmed directories.
- * @param agent - target Agent resolved from the Session identity on the wire.
+ * Remote face of {@link FileReferenceService.list}, exported as `fileReferences/list`.
+ * @param agent - target agent resolved from the Session identity on the wire.
  * @param query - path text following `@` or `@"`.
  * @param signal - caller cancellation.
- * @returns deterministic path-only candidates from the composed provider.
+ * @returns deterministic path-only candidates from the active provider.
  */
-@Remote list( agent: Agent, query: string, signal: AbortSignal, ): Promise<FileReferenceCandidate[]>
+@Remote('list') remoteList( agent: Agent, query: string, signal: AbortSignal, ): Promise<FileReferenceCandidate[]>
 ```
 
 Types: [Agent](core.zh.md) · [SessionId](core.zh.md)
 
-Source: [`packages/api/session-controller/src/file-references.ts`](../../packages/api/session-controller/src/file-references.ts)
+Source: [`packages/context/file-reference/src/index.ts`](../../packages/context/file-reference/src/index.ts)
 
 <a id="ctxsessionreferenceresolver--sessionreferenceresolver"></a>
 

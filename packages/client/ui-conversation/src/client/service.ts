@@ -7,6 +7,7 @@
  * through one property read; assignment through the tracker proxy and `#`
  * private fields bypass that rebinding.
  */
+import { HarnessError } from '@deepseek-ai/dsh-llm/error'
 import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
@@ -64,6 +65,12 @@ export interface IConversation {
    * @returns completion; converged QueueDock races resolve, while other failures reject.
    */
   updateQueue(itemId: MessageId, action: QueueMutationAction): Promise<void>
+  /**
+   * Wake an idle Agent to consume its already-pending queued messages in original
+   * order without inserting a new prompt.
+   * @returns completion; failures reject with the Session RemoteError.
+   */
+  resumeQueue(): Promise<void>
   /**
    * Cancel the scoped session's in-flight turn while preserving its pending Queue.
    * @returns completion; failures reject as in send.
@@ -321,9 +328,9 @@ export class ConversationController extends Service implements IConversation {
       await nextPaint()
       const uploaded = await serializeAttachments()
       const firstAttachmentId = attachmentIds[0]
-      const recalled = attachmentIds.length === 0
+      const recalled = firstAttachmentId === undefined
         ? this.recalledText.get(session.sessionId)
-        : firstAttachmentId === undefined ? undefined : this.recalledAttachments.get(firstAttachmentId)
+        : this.recalledAttachments.get(firstAttachmentId)
       if (recalled !== undefined && recalled.ids.length === attachmentIds.length
         && recalled.ids.every((id, index) => id === attachmentIds[index])) {
         const originalText = recalled.content.filter(block => block.type === 'text').map(block => block.text).join('')
@@ -332,7 +339,7 @@ export class ConversationController extends Service implements IConversation {
         content = recalled.content.flatMap((block) => {
           if (block.type !== 'text') {
             const uploadedAttachment = uploaded[attachmentIndex++]
-            if (uploadedAttachment === undefined) throw new Error('recalled attachment order is incomplete')
+            if (uploadedAttachment === undefined) throw new HarnessError('recalled attachment order is incomplete', 'QUEUE_RECALL_INCOMPLETE_ATTACHMENTS')
             return [uploadedAttachment]
           }
           if (text === originalText) return [block]
@@ -602,8 +609,8 @@ export class ConversationController extends Service implements IConversation {
   private async prepareRecall(session: SessionFace, item: InboxState['next-turn'][number], signal?: AbortSignal, recalledRequestId?: SessionRequestId): Promise<readonly ComposerAttachment[]> {
     const attachments: ComposerAttachment[] = []
     const subagent = session.getSnapshot().subagent
-    if (subagent !== null && subagent.address.mode !== 'continuable') throw new Error('queue recall: child is not continuable')
-    if (subagent !== null && item.content.some(block => block.type === 'file')) throw new Error('queue recall: child file input is unsupported')
+    if (subagent !== null && subagent.address.mode !== 'continuable') throw new HarnessError('queue recall: child is not continuable', 'QUEUE_RECALL_UNAVAILABLE')
+    if (subagent !== null && item.content.some(block => block.type === 'file')) throw new HarnessError('queue recall: child file input is unsupported', 'QUEUE_RECALL_UNSUPPORTED_CONTENT')
     try {
       for (const block of item.content) {
         signal?.throwIfAborted()
@@ -613,9 +620,9 @@ export class ConversationController extends Service implements IConversation {
           attachments.push({ kind: 'file', id: randomUUID() as DraftAttachmentId, file })
           continue
         }
-        if (block.type !== 'image' || !('attachment' in block)) throw new Error('queue recall: unsupported content')
+        if (block.type !== 'image' || !('attachment' in block)) throw new HarnessError('queue recall: unsupported content', 'QUEUE_RECALL_UNSUPPORTED_CONTENT')
         const read = await session.readAttachment(block.attachment)
-        if (!read.ok) throw new Error(`queue recall: ${read.error.message}`)
+        if (!read.ok) throw read.error
         const file = new File([new Uint8Array(read.value.data)], block.attachment.name ?? '', { type: block.attachment.mediaType })
         const attachment = browserDraftAttachment(file)
         attachment.width = block.attachment.width
@@ -650,7 +657,7 @@ export class ConversationController extends Service implements IConversation {
     let uploads = { ...this.fileUploads.getSnapshot() }
     for (const [index, attachment] of prepared.entries()) {
       const receipt = recalled.attachments[index]
-      if (receipt === undefined) throw new Error('recalled attachment receipt is missing')
+      if (receipt === undefined) throw new HarnessError('recalled attachment receipt is missing', 'QUEUE_RECALL_MISSING_RECEIPT')
       if (attachment.kind === 'image' && !this.draftAttachments.has(attachment.id)) {
         attachment.previewUrl = URL.createObjectURL(attachment.file)
       }
@@ -683,6 +690,13 @@ export class ConversationController extends Service implements IConversation {
       ) return
       throw new Error(`conversation.updateQueue failed: ${result.error.code}: ${result.error.message}`)
     }
+  }
+
+  /** Wake an idle Agent to consume already-pending queued messages in original order. */
+  async resumeQueue(): Promise<void> {
+    const session = this.scopedSession('resumeQueue')
+    const result = await session.resumeQueue()
+    if (!result.ok) throw result.error
   }
 
   /** Cancel the scoped session's in-flight turn while preserving Queue (failures land in promptError and reject, as in send). */

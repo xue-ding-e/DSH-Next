@@ -6,17 +6,21 @@ import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { NEXT_DESKTOP_IDENTITY, nextDesktopDistribution } from '../../apps/desktop/src/next-distribution.ts'
 import { nextDesktopPackageEnvironment, isNextDesktopPackage } from '../../apps/desktop/scripts/next-package-environment.mjs'
-import { checkNextManualRelease, NextManualUpdateCoordinator, selectNextManualRelease } from '../../apps/desktop/src/next-manual-update.ts'
 
 // Node-only validation uses the same workspace source as Vitest's TS paths, without requiring a
 // previous library build. This is source regression evidence, not packaged-runtime qualification.
 const workspaceSource = registerHooks({ resolve(specifier, context, nextResolve) {
+  if (specifier === '@deepseek-ai/dsh-error') {
+    return { url: new URL('../../packages/util/error/src/index.ts', import.meta.url).href, shortCircuit: true }
+  }
   return specifier === '@deepseek-ai/dsh-home-paths'
     ? { url: new URL('../../packages/util/home-paths/src/index.ts', import.meta.url).href, shortCircuit: true }
     : nextResolve(specifier, context)
 } })
 const { nextDesktopHome, resolveNextDesktopHome, nextDesktopEnvironment, nextDesktopInstallRoot }
   = await import('../../apps/desktop/src/next-profile.ts')
+const { checkNextManualRelease, NextManualUpdateCoordinator, selectNextManualRelease }
+  = await import('../../apps/desktop/src/next-manual-update.ts')
 workspaceSource.deregister()
 
 const repository = { id: NEXT_DESKTOP_IDENTITY.repositoryId, full_name: NEXT_DESKTOP_IDENTITY.repository, private: false }

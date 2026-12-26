@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { it } from 'vitest'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionRequestId } from '../src/types.ts'
@@ -12,9 +12,7 @@ import { queueRecallProjection } from '../src/queue-recall-projection.ts'
 import { QueueRecallController } from '../src/queue-recall.ts'
 
 async function harness(seed?: readonly SessionEvent[], child = false) {
-  const initial = Session.create(SessionId('transaction'))
-  const { ctx, agent, session, inbox } = await recallAgent(Session.create(initial.id, seed, child
-    ? { ...initial.header, origin: 'subagent', parentSession: SessionId('parent') } : initial.header))
+  const { ctx, agent, session, inbox } = await recallAgent(SessionId('transaction'), seed, child ? SessionId('parent') : undefined)
   let throwOnDiscard = false
   let onDiscard: (() => void) | undefined
   ctx.on('agent/inbox/discarded', () => {
@@ -56,7 +54,7 @@ it('recovers a lost response after Host restart with fresh receipts and no dupli
   assert.deepEqual(accepted.recalled?.attachments.map(item => item.type), ['file', 'image'])
   assert.equal(first.inbox.nextTurn.length, 0)
   assert.deepEqual(first.controller.recall(first.agent, message.id, action, first.projection, first.files), accepted)
-  const second = await harness(JSON.parse(JSON.stringify(first.session.snapshotEvents())))
+  const second = await harness(JSON.parse(JSON.stringify(first.session.snapshotEvents())) as SessionEvent[])
   const count = second.session.snapshotEvents().length
   const recovered = second.controller.recall(second.agent, message.id, action, second.projection, second.files)
   assert.deepEqual(recovered.recalled?.content, message.content)
@@ -134,7 +132,7 @@ it('recovers after browser reload from only item and request identities without 
   const h = await harness(); const message = pending(); const other = pending()
   h.inbox.append('next-turn', message); h.inbox.append('next-turn', other)
   h.controller.recall(h.agent, message.id, { kind: 'recall', requestId, expectedContent: message.content }, h.projection, h.files)
-  const restarted = await harness(JSON.parse(JSON.stringify(h.session.snapshotEvents())))
+  const restarted = await harness(JSON.parse(JSON.stringify(h.session.snapshotEvents())) as SessionEvent[])
   const before = restarted.session.snapshotEvents().length
   const result = restarted.controller.recover(restarted.agent, message.id, requestId, restarted.projection, restarted.files)
   assert.deepEqual(result.recalled?.content, message.content)

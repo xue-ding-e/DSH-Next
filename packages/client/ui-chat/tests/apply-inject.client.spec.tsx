@@ -26,6 +26,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { SessionWireEvent } from '@deepseek-ai/dsh-api-session-controller/types'
+import { sessionExecutionHost, sessionFilePath } from '../src/client/file-path.ts'
 import { SessionSeq, type SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { createChatStore } from '../src/client/stores.ts'
@@ -88,7 +89,7 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
   }
   if (withBrowserRegistry) runtime.ctx.provide('sidebarRightTabs', sidebarRightTabs as never)
   runtime.ctx.provide('resources', { register: vi.fn(() => () => {}) } as never)
-  const openWorkspacePath = vi.fn<ClientRemote['session']['openWorkspacePath']>(
+  const open = vi.fn<ClientRemote['desktopFiles']['open']>(
     () => Promise.resolve({ ok: true, value: { opened: true } }),
   )
   const imageAttachment = vi.fn<ClientRemote['session']['attachment']>(request => Promise.resolve({
@@ -99,12 +100,7 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
       type: 'compaction/summary', seq: throughSeq ?? 42, time: 0, data: { summary: [{ type: 'text', text: '# Summary' }] },
     } }] },
   }))
-  runtime.remote.provideNamespaces({
-    session: { openWorkspacePath, attachment: imageAttachment, events },
-    fileUploads: { stageHistory: vi.fn<ClientRemote['fileUploads']['stageHistory']>(async () => {
-      throw new Error('this Chat fixture does not script historical file staging')
-    }) },
-  })
+  runtime.remote.provideNamespaces({ desktopFiles: { open }, session: { attachment: imageAttachment, events } })
   const openSession = vi.fn<(id: SessionId) => void>()
   runtime.ctx.provide('uiWorkspace', {
     openWorkspace: vi.fn(async (_workspaceId: WorkspaceId, beforeOpen: (id: SessionId) => void) => {
@@ -168,8 +164,7 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
       return preference as LinkOpeningRowInjected
     },
     events, runtime, chat, chatSettings, browserAvailable,
-    layout, openWorkspacePath, imageAttachment, sidebarRight, sidebarRightTabs,
-    session, chatViewApi, chatFlowApi, rootReference, openSession,
+    layout, open, imageAttachment, sidebarRight, sidebarRightTabs, session, chatViewApi, chatFlowApi, rootReference, openSession,
   }
 }
 
@@ -360,7 +355,7 @@ describe('Chat inject API', () => {
     // address under this session's scope, not to a desktop opener. The address
     // carries the path joined to the Session's directory.
     expect(b.sidebarRight.openResource).toHaveBeenCalledWith('dsh-resource://file/session/root-1//proj/src/a.ts')
-    expect(b.openWorkspacePath).not.toHaveBeenCalled()
+    expect(b.open).not.toHaveBeenCalled()
 
     // The absolute spelling of the same file is the same address, so the Sidebar reuses its tab.
     await injected.openFile('/proj/src/a.ts')
@@ -374,6 +369,15 @@ describe('Chat inject API', () => {
     await injected.openFile('src/a.ts', { line: 7 })
     expect(b.sidebarRight.openResource).toHaveBeenLastCalledWith('dsh-resource://file/session/root-1//proj/src/a.ts', { params: { line: 7 } })
     await b.runtime.dispose()
+  })
+
+  it('takes execution paths only from an open Session binding', async () => {
+    const b = await bench()
+    const path = sessionFilePath(b.runtime.ctx, ROOT)
+    await b.runtime.sessions.setProjection(ROOT, 'workingDirectoryHost', { id: 'build', cwd: '/remote' })
+    expect(sessionExecutionHost(b.runtime.ctx, ROOT)?.id).toBe('build')
+    expect(path('a.ts')).toBe('/remote/a.ts')
+    expect(sessionExecutionHost(b.runtime.ctx, 'closed' as SessionId)).toBeUndefined()
   })
 
   it('resolves relative file paths against the Session\'s current working directory', async () => {

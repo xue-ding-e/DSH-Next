@@ -70,7 +70,7 @@ changes:
 <a id="verification"></a>
 ## 验证
 
-[规范封装测试](../../packages/core/session/tests/canonical-envelopes.spec.ts)、[inbox 测试](../../packages/core/agent-loop/tests/inbox.spec.ts)和 [JSONL 系统准入测试](../../packages/session/session-persistence-jsonl/tests/system-rebuild-admission.spec.ts)在 Windows 通过 269 项测试。[持久化历史测试](../../scripts/persistence-changes.spec.ts)覆盖保留记录引用、显式合流及拒绝错误的前驱摘要。
+[规范封装测试](../../packages/core/session-store/tests/canonical-envelopes.spec.ts)、[inbox 测试](../../packages/core/agent-loop/tests/inbox.spec.ts)和 [JSONL 系统准入测试](../../packages/session/session-persistence-jsonl/tests/system-rebuild-admission.spec.ts)在 Windows 通过 269 项测试。[持久化历史测试](../../scripts/persistence-changes.spec.ts)覆盖保留记录引用、显式合流及拒绝错误的前驱摘要。
 
 <a id="dev-note"></a>
 ## 开发备注

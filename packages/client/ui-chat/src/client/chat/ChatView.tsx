@@ -20,8 +20,10 @@ import { ChatAside } from './ChatAside.tsx'
 import { mergeTurnRailItems } from './turn-rail-items.ts'
 import { useTextInteraction } from './text-interaction.ts'
 import { useChatScroll } from './use-chat-scroll.ts'
-import { fileMediaUrl, resolveWorkspacePath, sessionFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
-import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
+import {
+  fileMediaUrl, resolveWorkingDirectory, resolveWorkspacePath, sessionFileAddress,
+} from '@deepseek-ai/dsh-util-workspace-path'
+import type {} from '@deepseek-ai/dsh-working-directory/types'
 import css from './ChatView.module.css'
 
 /** Host/OS refusal text for the file-open dialog; empty throws keep a locale fallback. */
@@ -63,28 +65,34 @@ const MOTION_TAIL_MS = 800
  * ordered business Node crosses the keyed renderer seat.
  */
 export function ChatView({
-  useSession, useChat, useConversation, useSessions, renderSlot,
+  useSession, useChat, useConversation, renderSlot,
   sessionId, openFile, openExternalLink, resolveFilePath, useContextMenu,
   loadOlder, consumeOlder, loadThrough, loadImage, inspectCall, inspectRequest, chatScroll, forkAt, editUserMessage,
   usePresentation, useProjection, useInteractionIds, dispatchInteraction, t, fileDrag,
 }: ChatViewSlotProps) {
   const { getTriggerProps } = useContextMenu()
+  const execHost = useProjection('workingDirectoryHost') ?? undefined
+  const hostId = execHost?.id
   const getMarkdownTriggerProps = useCallback((target: MarkdownMenuTarget) => getTriggerProps(() => {
+    const hostField = hostId === undefined ? {} : { hostId }
     switch (target.kind) {
-      case 'file': return { kind: 'file', value: { sessionId, path: resolveFilePath(target.path),
+      case 'file': return { kind: 'file', value: { sessionId, path: resolveFilePath(target.path), ...hostField,
         ...(target.line === undefined ? {} : { line: target.line }) } }
       case 'url': return { kind: 'url', value: { sessionId, url: target.url } }
-      case 'image': return { kind: 'image', value: { sessionId, url: target.url,
+      case 'image': return { kind: 'image', value: { sessionId, url: target.url, ...hostField,
         ...(target.name === undefined ? {} : { name: target.name }),
         ...(target.mediaType === undefined ? {} : { mediaType: target.mediaType }),
         ...(target.path === undefined ? {} : { path: resolveFilePath(target.path) }) } }
     }
-  }), [getTriggerProps, resolveFilePath, sessionId])
+  }), [getTriggerProps, hostId, resolveFilePath, sessionId])
   const order = useChat(s => s.order)
   const groupedEntries = useConversation(snapshot => snapshot.views.grouped('chat')?.entries)
   const entries = useMemo<readonly RenderEntry[]>(() => groupedEntries
     ?? order.map(key => ({ kind: 'node', key: key as NodeKey })), [groupedEntries, order])
   const nodeStore = useChat(s => s.nodes)
+  // A folded Conversation withholds inherited history: the Chat requests no older pages and shows no history control.
+  const inheritedFolded = useConversation(snapshot => snapshot.inheritedHistoryFolded === true)
+  const hasMore = useSession(s => s.hasMore) && !inheritedFolded
   const deferCompletedTurns = usePresentation(policy => policy.collapseTiming === 'next-input')
   const transcriptView = usePresentation(policy => policy.mode)
   // The rail's items are accumulated in the Chat snapshot, so this selector is
@@ -92,26 +100,28 @@ export function ChatView({
   // Turn enters, leaves, or changes its preview.
   const turnNavigationItems = useChat(s => s.navigation.items())
   // Host-computed whole-log outline; the merge is view-layer only (the
-  // conversation snapshot never carries projection values).
+  // conversation snapshot never carries projection values). A folded
+  // Conversation keeps the whole-log outline out: it points into the withheld history.
   const turnOutline = useProjection('turnOutline')
   const railItems = useMemo(
-    () => mergeTurnRailItems(turnNavigationItems, turnOutline),
-    [turnNavigationItems, turnOutline],
+    () => mergeTurnRailItems(turnNavigationItems, inheritedFolded ? undefined : turnOutline),
+    [turnNavigationItems, turnOutline, inheritedFolded],
   )
   const inbox = useProjection('inbox') as InboxState | undefined
-  // Workspace root off the session list row: path summaries display relative to it.
-  const cwd = useSessions(s => s.byId[sessionId]?.cwd)
+  // Original project directory: path summaries display relative to it.
+  const cwd = useSession(s => s.cwd)
+  const projectedCwd = useProjection('workingDirectory')
   // The directory the Session works in now: a relative image target resolves from it, as a relative link does.
-  const directory = useSessions(s => selectSessionDirectory(s, sessionId))
+  const directory = execHost?.cwd ?? resolveWorkingDirectory(projectedCwd, cwd)
   const fileImages = useMemo(() => ({
     fileDrag,
     resolve: (path: string) => fileMediaUrl(document.baseURI, resolveWorkspacePath(directory, path)),
-    resourceAddress: (path: string) => sessionFileAddress(sessionId, resolveWorkspacePath(directory, path)),
+    resourceAddress: (path: string) => sessionFileAddress(sessionId, resolveWorkspacePath(directory, path), hostId),
     labels: {
       open: t('image.open'), loading: t('image.loading'), failed: t('image.failed'),
       dialog: t('image.dialog'), close: t('image.close'),
     },
-  }), [directory, t, fileDrag, sessionId])
+  }), [directory, hostId, t, fileDrag, sessionId])
   const codeLabels = useMemo(() => markdownLabels(t).code, [t])
   // Every fence in the flow dispatches by language; the content is the plain
   // code block, so a language without a layer renders as code without diff rows.
@@ -138,7 +148,6 @@ export function ChatView({
   }, [running, deferCompletedTurns])
   const openState = useSession(s => s.openState)
   const openError = useSession(s => s.openError)
-  const hasMore = useSession(s => s.hasMore)
   const loadingOlder = useSession(s => s.loadingOlder)
   const historyLoadStatus = useSession(s => s.historyLoadStatus)
   const historyWasPartial = useSession(s => s.historyWasPartial)
@@ -176,6 +185,10 @@ export function ChatView({
     setFileOpenError(null)
     setFileOpenBusy(false)
   }, [])
+
+  const retryFileOpen = useCallback(() => {
+    if (fileOpenError !== null) requestOpenFile(fileOpenError.path)
+  }, [fileOpenError, requestOpenFile])
 
   const inboxSteering = useMemo(
     () => inbox?.['next-step'].filter(message => message.source.kind === 'user') ?? [],
@@ -227,6 +240,8 @@ export function ChatView({
     loadedTurns: turnNavigationItems,
     transcriptView,
   })
+  const { listRef } = scroll
+  const focusTranscript = useCallback(() => { listRef.current?.focus({ preventScroll: true }) }, [listRef])
   const interactionSurfaceRef = useRef<HTMLDivElement>(null)
   const interactionIds = useInteractionIds(ids => ids)
   const textInteraction = useTextInteraction(scroll.columnRef, interactionSurfaceRef, dispatchInteraction, interactionIds)
@@ -240,13 +255,13 @@ export function ChatView({
           activeTurn={scroll.activeTurn}
           busyTurn={scroll.busyTurn}
           onNavigate={scroll.navigateToTurn}
+          onHiddenBlur={focusTranscript}
           t={t}
         />
       )}
       <ChatAside renderSlot={renderSlot} />
-      <div className={css.root} data-chat-following-tail={scroll.followingTail ? '' : undefined}
-        data-conversation-overscroll="none" data-conversation-scroll-anchor={scroll.followingTail ? 'none' : undefined}>
-        <div ref={scroll.listRef} className={css.scroll}>
+      <div className={css.root} data-chat-following-tail={scroll.followingTail ? '' : undefined}>
+        <div ref={listRef} className={css.scroll} tabIndex={-1}>
           <div ref={scroll.columnRef} className={css.column} data-chat-flow=""
             data-chat-motion={deferCompletedTurns && scroll.initialized
               && (running || motionTail || pendingInputs.length > 0) ? '' : undefined}>
@@ -256,7 +271,7 @@ export function ChatView({
                 {t('chat.loadError', { message: openError.message, code: openError.code })}
               </div>
             )}
-            {(hasMore || historyWasPartial) && (
+            {!inheritedFolded && (hasMore || historyWasPartial) && (
               <div className={css.older} ref={scroll.historyEdgeRef} data-chat-history={historyLoadStatus}>
                 <button type="button" disabled={!hasMore}
                   onClick={scroll.loadEarlier}>
@@ -278,6 +293,7 @@ export function ChatView({
               </div>
             )}
             <MarkdownDelegateProvider
+              selectionRef={textInteraction.selectionRef}
               getTriggerProps={getMarkdownTriggerProps}
               openFile={requestOpenFile}
               openExternalLink={openExternalLink}
@@ -321,7 +337,7 @@ export function ChatView({
           message={fileOpenError.message}
           busy={fileOpenBusy}
           onClose={closeFileOpenError}
-          onRetry={() => { requestOpenFile(fileOpenError.path) }}
+          onRetry={retryFileOpen}
           t={t}
         />
       )}

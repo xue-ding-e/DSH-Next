@@ -6,7 +6,7 @@ import type { AuthenticationProvider, ConnectionTrustRequest, PeerAdmission } fr
 interface RegisteredProvider {
   readonly provider: AuthenticationProvider
   readonly browserPeer: PeerScope | undefined
-  authenticatedBrowser: boolean
+  readonly admissions: WeakSet<PeerScope>
 }
 
 /** Credential verifier registry whose registrations belong to the calling plugin. */
@@ -17,7 +17,7 @@ export class ConnectionAuthentication extends Service {
 
   /** @param ctx - scope owning the credential registry and its lifetime. */
   constructor(ctx: Context) {
-    super(ctx, 'connection.authentication')
+    super(ctx, 'connection:authentication')
     this.owner = ctx
     ctx.effect(() => () => {
       this.disposed = true
@@ -33,21 +33,22 @@ export class ConnectionAuthentication extends Service {
   register(provider: AuthenticationProvider): () => Promise<void> {
     return this.ctx.effect(() => {
       if (this.disposed || this.owner.fiber.uid === null) throw new Error('connection: authentication registry is disposed')
-      const entry = { provider, browserPeer: provider.browserPeer, authenticatedBrowser: false }
+      const entry = { provider, browserPeer: provider.browserPeer, admissions: new WeakSet<PeerScope>() }
       this.providers.add(entry)
       return () => { this.providers.delete(entry) }
     }, 'client-connection: authentication provider')
   }
 
   /**
-   * Check whether an active verifier has authenticated its designated browser Peer.
+   * Check whether a live browser login or a fixed browser credential owns an admitted Peer.
    * @param peer - exact Peer supplied by the Remote invocation.
    * @returns whether the Peer is live and a registration still owns that browser admission.
    */
   isAuthenticatedBrowserPeer(peer: PeerScope): boolean {
     if (this.disposed || this.owner.fiber.uid === null || peer.signal.aborted) return false
     for (const entry of this.providers) {
-      if (entry.authenticatedBrowser && entry.browserPeer === peer) return true
+      if (!entry.admissions.has(peer)) continue
+      if (entry.browserPeer === peer || entry.provider.ownsBrowserPeer?.(peer)) return true
     }
     return false
   }
@@ -70,7 +71,7 @@ export class ConnectionAuthentication extends Service {
       // oxlint-disable-next-line typescript/no-unnecessary-condition -- verification may reenter and dispose the owner.
       if (this.disposed || this.owner.fiber.uid === null || request.signal?.aborted || request.socket?.destroyed) return { rejection: 401 }
       if (this.providers.has(entry) && peer !== undefined && !peer.signal.aborted) {
-        if (entry.browserPeer === peer) entry.authenticatedBrowser = true
+        entry.admissions.add(peer)
         return { peer }
       }
     }
@@ -81,13 +82,13 @@ export class ConnectionAuthentication extends Service {
 declare module '@deepseek-ai/cordis' {
   interface Context {
     /** Credential verification shared by Host transports and authentication plugins. */
-    'connection.authentication': ConnectionAuthentication
+    'connection:authentication': ConnectionAuthentication
   }
 }
 
 declare module './rpc.ts' {
   interface HostConnectionHandle {
-    /** Credential verifier sub-service; consumers inject `connection.authentication`. */
+    /** Credential verifier sub-service; consumers inject `connection:authentication`. */
     readonly authentication: ConnectionAuthentication
   }
 }

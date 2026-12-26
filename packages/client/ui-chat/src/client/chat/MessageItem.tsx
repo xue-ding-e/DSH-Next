@@ -209,13 +209,12 @@ const NO_MESSAGE_SOURCE: PropsRenderSlots<'conversation.chat.user.before'>['rend
 
 /** Right-aligned bubble shared by user and steering rows. */
 function UserStyleBubble({
-  node, renderSlotChain, content, loadImage, renderFactorySlot, time, pending = false, echo = false, batchStart = false,
-  referenceLabels, sessionReferences, skillNames, previewAttachments, facts: inputFacts = EMPTY_TEXT_FACTS, interactive = false, onEdit, t,
+  node, renderSlotChain, content, loadImage, renderFactorySlot, actions,
+  pending = false, echo = false,
+  referenceLabels, sessionReferences, skillNames, previewAttachments, facts: inputFacts = EMPTY_TEXT_FACTS, interactive = false,
 }: {
   content: readonly unknown[]
   renderFactorySlot: PropsRenderFactories['renderFactorySlot']
-  /** Durable or locally captured timestamp, absent for pending steering. */
-  time?: number | undefined
   /** Row whose durable source owns the message-source decoration. */
   node: DecoratedRow
   /** Renderer supplied by the user registration; other rows use NO_MESSAGE_SOURCE. */
@@ -224,8 +223,6 @@ function UserStyleBubble({
   pending?: boolean
   /** Whether this is a local submission echo (invisible marker; the echo renders exactly like its durable replacement). */
   echo?: boolean
-  /** Whether this admitted steering row starts its claim's batch and keeps the Turn tail slot above it. */
-  batchStart?: boolean
   /** Exact session mention labels associated by the adjacent recall node. */
   referenceLabels?: readonly string[]
   /** Exact captured Session identities associated with this message's adjacent recall. */
@@ -236,10 +233,8 @@ function UserStyleBubble({
   previewAttachments?: readonly UserContentAttachment[]
   /** Inputs used by text transforms, separate from row and rendering props. */
   facts?: Readonly<Partial<UserTextFacts>>
-  /** Open a local editor for an eligible durable message. */
-  onEdit?: (() => void) | undefined
-  /** Chat locale seat for message actions. */
-  t: ChatViewSlotProps['t']
+  /** Row-specific controls for the prepared message text. */
+  actions: (text: string) => ReactNode
 } & Pick<ChatNodeOwnerProps, 'loadImage'> & Pick<UserContentInput, 'interactive'>): ReactNode {
   const parts = useMemo(() => contentParts(content), [content])
   const prepared = useMemo<UserContentData>(() => ({
@@ -259,7 +254,6 @@ function UserStyleBubble({
       className={css.userRow}
       data-pending-steering={pending || undefined}
       data-submission-echo={echo || undefined}
-      data-chat-steering-batch={batchStart ? 'start' : undefined}
     >
       {renderSlotChain('conversation.chat.user.before', { source: node.data.source, kind: node.kind }, { fallback: null })}
       {renderFactorySlot('conversation.chat.user.content', {
@@ -268,7 +262,7 @@ function UserStyleBubble({
         facts,
         interactive,
       })}
-      <MessageIconActions text={prepared.text} time={time} clock="start" className={css.actions} onEdit={onEdit} t={t} />
+      {actions(prepared.text)}
     </div>
   )
 }
@@ -284,6 +278,14 @@ export function PendingSteeringBubble({ content, loadImage, renderFactorySlot, t
   renderFactorySlot: PropsRenderFactories['renderFactorySlot']
   t: ChatViewSlotProps['t']
 } & Pick<ChatNodeOwnerProps, 'loadImage'>): ReactNode {
+  const renderActions = useCallback((text: string) => (
+    <MessageIconActions
+      text={text}
+      clock="start"
+      className={css.actions}
+      t={t}
+    />
+  ), [t])
   return (
     <UserStyleBubble
       node={UNDECORATED_ROW}
@@ -291,8 +293,8 @@ export function PendingSteeringBubble({ content, loadImage, renderFactorySlot, t
       content={content}
       renderFactorySlot={renderFactorySlot}
       loadImage={loadImage}
-      t={t}
       pending
+      actions={renderActions}
     />
   )
 }
@@ -330,6 +332,15 @@ export function PendingSubmissionBubble({ submission, loadImage, renderFactorySl
       : { type: 'file', file: attachment.value }),
     [submission.attachments],
   )
+  const renderActions = useCallback((text: string) => (
+    <MessageIconActions
+      text={text}
+      time={submission.time}
+      clock="start"
+      className={css.actions}
+      t={t}
+    />
+  ), [submission.time, t])
   return (
     <UserStyleBubble
       node={UNDECORATED_ROW}
@@ -338,15 +349,14 @@ export function PendingSubmissionBubble({ submission, loadImage, renderFactorySl
       previewAttachments={previewAttachments}
       renderFactorySlot={renderFactorySlot}
       loadImage={loadImage}
-      t={t}
-      time={submission.time}
       pending={submission.placement === 'steering'}
       echo
+      actions={renderActions}
     />
   )
 }
 
-/** One mounted edit owns its draft and cancels late navigation when it leaves Chat. */
+/** One mounted edit owns its draft and aborts its pending submission when it leaves Chat. */
 function UserMessageEditor({ initialText, operation, onCancel, hasAttachments, t }: {
   readonly initialText: string
   readonly operation: UserMessageEdit
@@ -360,12 +370,12 @@ function UserMessageEditor({ initialText, operation, onCancel, hasAttachments, t
   const pending = useRef<AbortController | null>(null)
   useEffect(() => () => { pending.current?.abort() }, [])
 
-  const cancel = (): void => {
+  const cancel = useCallback((): void => {
     pending.current?.abort()
     onCancel()
-  }
-  const submit = async (): Promise<void> => {
-    if (pending.current !== null || (!hasAttachments && draft.trim() === '') || failure?.reason === 'uncertain-fork') return
+  }, [onCancel])
+  const submit = useCallback(async (): Promise<void> => {
+    if (pending.current !== null || (!hasAttachments && draft.trim() === '')) return
     const attempt = new AbortController()
     pending.current = attempt
     setBusy(true)
@@ -383,24 +393,25 @@ function UserMessageEditor({ initialText, operation, onCancel, hasAttachments, t
         setBusy(false)
       }
     }
-  }
+  }, [draft, hasAttachments, onCancel, operation])
+  const save = useCallback((): void => { void submit() }, [submit])
+  const submitLabel = failure === null ? t('message.editSend') : t('retry')
   const locked = failure !== null && failure.reason !== 'retry'
   return (
     <form className={css.messageEditor} aria-label={t('message.edit')} aria-busy={busy}
       onSubmit={(event) => { event.preventDefault(); void submit() }}>
       <fieldset className={css.editField} disabled={busy || locked}>
         <InlineEditor value={draft} label={t('message.editText')} onChange={setDraft}
-          onSave={() => { void submit() }} onCancel={cancel} />
+          onSave={save} onCancel={cancel} />
       </fieldset>
       <div className={css.editFeedback} role={failure === null ? undefined : 'alert'}>
-        {failure === null ? null : t(failure.reason === 'uncertain-fork' ? 'message.editForkUncertain'
-          : failure.reason === 'uncertain-send' ? 'message.editSendUncertain' : 'message.editFailed')}
+        {failure !== null && t(failure.reason === 'uncertain-send' ? 'message.editSendUncertain' : 'message.editFailed')}
       </div>
       <div className={css.editButtons}>
         <Button size="sm" onClick={cancel}>{t('cancel')}</Button>
         <Button size="sm" variant="primary" type="submit"
-          disabled={busy || failure?.reason === 'uncertain-fork' || (!hasAttachments && draft.trim() === '')}>
-          {t(busy ? 'message.editSending' : failure === null ? 'message.editSend' : 'retry')}
+          disabled={busy || (!hasAttachments && draft.trim() === '')}>
+          {busy ? t('message.editSending') : submitLabel}
         </Button>
       </div>
     </form>
@@ -409,18 +420,40 @@ function UserMessageEditor({ initialText, operation, onCancel, hasAttachments, t
 
 /** User and admitted-steering keyed Chat renderer. */
 export const UserMessageNodeView = memo(function UserMessageNodeView({
-  node, renderFactorySlot, loadImage, editUserMessage, renderSlotChain, t,
+  node, renderFactorySlot, loadImage, editUserMessage, renderSlotChain, renderSlot, t,
 }: ChatNodeViewProps<'user' | 'steering'> & {
   renderSlotChain: PropsRenderSlots<'conversation.chat.user.before'>['renderSlotChain']
+  /** Bound by the `user` keyed registration, the only entry that declares the action list. */
+  renderSlot: PropsRenderSlots<'conversation.chat.user-actions'>['renderSlot']
 }) {
   const data = node.data
   const row = useRef<HTMLDivElement>(null)
   const [edit, setEdit] = useState<UserMessageEdit | null>(null)
   const editable = node.kind === 'user' && editUserMessage !== undefined && canEditUserMessage(data)
-  const cancelEdit = (): void => {
+  const beginEdit = useCallback((): void => {
+    if (!editable) return
+    if (edit !== null) row.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus()
+    else setEdit(editUserMessage(data))
+  }, [data, edit, editUserMessage, editable])
+  const cancelEdit = useCallback((): void => {
     setEdit(null)
     row.current?.querySelector<HTMLButtonElement>('[data-message-edit]')?.focus()
-  }
+  }, [])
+  // A steering row shares the renderer without the action list; a synthetic projection names no durable message.
+  const userActions = node.kind === 'user' && data.messageId !== undefined
+    ? renderSlot('conversation.chat.user-actions', { messageId: data.messageId })
+    : null
+  const renderActions = useCallback((text: string) => (
+    <MessageIconActions
+      text={text}
+      time={data.time}
+      clock="start"
+      className={css.actions}
+      onEdit={editable ? beginEdit : undefined}
+      extraActions={userActions}
+      t={t}
+    />
+  ), [beginEdit, data.time, editable, t, userActions])
   return (
     <div ref={row} className={css.userMessage}>
       <UserStyleBubble
@@ -430,18 +463,10 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
         interactive
         renderFactorySlot={renderFactorySlot}
         loadImage={loadImage}
-        t={t}
-        time={data.time}
-        batchStart={node.kind === 'steering' && node.data.batchStart === true}
+        actions={renderActions}
         {...data.referenceLabels === undefined ? {} : { referenceLabels: data.referenceLabels }}
         {...data.sessionReferences === undefined ? {} : { sessionReferences: data.sessionReferences }}
         {...data.skillNames === undefined ? {} : { skillNames: data.skillNames }}
-        onEdit={editable
-          ? () => {
-            if (edit !== null) row.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus()
-            else setEdit(editUserMessage(node.data))
-          }
-          : undefined}
       />
       {edit !== null && <UserMessageEditor initialText={contentParts(data.content).text}
         operation={edit} onCancel={cancelEdit} hasAttachments={data.content.some(part => part.type !== 'text')} t={t} />}
@@ -479,8 +504,13 @@ export const CompactionNodeView = memo(function CompactionNodeView({
   return <CompactionItem node={data} openCompaction={available ? openCompaction : undefined} t={t} />
 })
 
-/** Divider between a forked Session's inherited history and its own messages. */
-export const InheritedHistoryNodeView = memo(function InheritedHistoryNodeView({ t }: ChatNodeViewProps<'inherited-history'>) {
+/**
+ * Divider between a forked Session's inherited history and its own messages. A rewind child draws none: it
+ * takes its source's place, so the inherited history is this conversation's own.
+ */
+export const InheritedHistoryNodeView = memo(function InheritedHistoryNodeView({ sessionId, useSessions, t }: ChatNodeViewProps<'inherited-history'>) {
+  const origin = useSessions(s => s.byId[sessionId]?.origin)
+  if (origin === 'rewind') return null
   return (
     <div className={css.inheritedHistoryRow} role="separator" aria-label={t('message.inheritedHistory')}>
       <span className={css.inheritedHistoryLine} aria-hidden />
@@ -515,12 +545,13 @@ export const TurnMaxTokensNodeView = memo(function TurnMaxTokensNodeView({ t }: 
 /** Explicit unknown-surface keyed Chat renderer. */
 export const UnknownNodeView = memo(function UnknownNodeView({ node, t }: ChatNodeViewProps<'unknown'>) {
   const data = node.data
+  const truncatedLabel = useCallback((total: number) => t('json.truncated', { total }), [t])
   return (
     <div className={css.contextRow}>
       <JsonBlock
         label={t('message.unknownSurface', { type: data.type })}
         payload={data.data}
-        truncatedLabel={total => t('json.truncated', { total })}
+        truncatedLabel={truncatedLabel}
       />
     </div>
   )

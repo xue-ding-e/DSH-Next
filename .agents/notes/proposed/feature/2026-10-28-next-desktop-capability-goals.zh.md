@@ -16,7 +16,7 @@ Status: proposed
 
 对每项目标，先检查已配置的插件市场来源和现有已交付或实验性 bundle。登记来源 URL 与获取日期、包名和版本、许可证、维护与兼容证据、权限、支持行为、剩余缺口及复用决定。市场不可用或为空属于明确的调研缺口，不证明没有插件。不得仅为完成调研而添加不可信来源或安装代码。优先复用适用且受维护的能力；未覆盖行为先通过已有文档定义的扩展点实现，再考虑修改核心。
 
-[市场决策](../../implemented/feature/2026-10-02-plugin-market-discover.zh.md)描述的是没有官方默认索引的可选实验性市场。[会话引用](../../implemented/architecture/2026-09-15-client-session-references.zh.md)、[显式 worktree](../../implemented/feature/2026-09-13-explicit-worktree-creation.zh.md)、[侧会话](2026-07-08-interactive-side-sessions.zh.md)和[桌面更新](2026-09-08-desktop-update-policy-and-installation.zh.md)记录继续拥有各自的决策与验证要求。本提案不替代它们，也不将文档存在视为运行验收证据。
+[市场决策](../../archived/feature/2026-10-02-plugin-market-discover.md)描述的是没有官方默认索引的可选实验性市场。[会话引用](../../archived/architecture/2026-09-15-client-session-references.md)、[显式 worktree](../../archived/feature/2026-09-13-explicit-worktree-creation.md)、[侧会话](../../rejected/feature/2026-07-08-interactive-side-sessions.zh.md)和[桌面更新](2026-09-08-desktop-update-policy-and-installation.zh.md)记录继续拥有各自的决策与验证要求。本提案不替代它们，也不将文档存在视为运行验收证据。
 
 ### 目标与覆盖登记
 

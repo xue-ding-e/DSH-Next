@@ -29,7 +29,7 @@ The retry key is scoped to the Host-canonical principal and sender Session. A re
 
 Authorization is checked at serialized admission before a durable write begins. Revocation during that write does not cancel or alter the accepted message or acknowledgement; resolved identity and request values are already captured. Subsequent retries, reads and acknowledgements use current permissions. An integrating Remote adapter that requires response-time authorization must recheck after the write and hide a now-forbidden response without rolling back committed state. Uncommitted records are not visible to list readers.
 
-Writes use storage-domain serialization and storage-json atomic replacement, not a new file lock. Any write failure quarantines the service because rename may have succeeded before acknowledgement failed. Close and reopen revalidate media before retry. Truncated authoritative media fails closed rather than resetting receipts. This provides durable retry reconciliation, not exactly-once execution.
+Writes use storage-domain serialization and storage-json atomic replacement, not a new file lock. Any write failure quarantines the service because rename may have succeeded before acknowledgement failed. Close and reopen revalidate media before retry. Truncated authoritative media fails closed rather than resetting receipts. This provides durable retry reconciliation, not exactly-once execution. Mailbox failures carry a stable code on a `HarnessError`. A caller receiving `outcome-unavailable` must reconcile the same operation before retrying.
 
 <a id="mailbox-implementation"></a>
 ## Internal Host adapter

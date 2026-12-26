@@ -113,42 +113,45 @@ test('stable release versions and rejected release overrides use the packaging v
   } finally { await rm(temporary, { recursive: true, force: true }) }
 })
 
-test('the real GitHub provider selects Next rc metadata and compares the complete installed version', async () => {
-  const rcVersion = '0.2.1-rc.3.20261104.12'
-  const base = `https://github.com/${NEXT_DESKTOP_IDENTITY.repository}/releases`
-  const tag = `v${rcVersion}`
-  const filename = `dsh-next-${rcVersion}-win-x64-unsigned.exe`
-  const feed = `<feed>${['v9.9.9-beta.1', tag].map(value => `<entry><title>${value}</title>`
-    + `<link href="${base}/tag/${value}"/><content>Release</content></entry>`).join('')}</feed>`
-  const metadata = `version: ${rcVersion}\nfiles:\n  - url: ${filename}\n    sha512: ${Buffer.alloc(64).toString('base64')}\n    size: 1234\n`
-  for (const [version, available] of [
-    ['0.2.1-rc.3.20261104.11', true],
-    [rcVersion, false],
-    ['0.2.1-rc.3.20261104.13', false],
-  ]) {
-    // AppUpdater accepts an app adapter, so the shipping parser and comparison need no Electron process.
-    const updater = new AppUpdater(undefined, { version })
-    updater.channel = 'rc'
-    updater.allowPrerelease = true
-    updater.allowDowngrade = false
-    const requests = []
-    const executor = { request: async (options) => {
-      const url = `${options.protocol}//${options.hostname}${options.path}`
-      requests.push(url)
-      if (url === `${base}.atom`) return feed
-      assert.equal(url, `${base}/download/${tag}/rc.yml`)
-      return metadata
-    } }
-    const provider = new GitHubProvider({ provider: 'github', owner: 'xue-ding-e', repo: 'DSH-Next', channel: 'rc' },
-      updater, { platform: 'win32', executor, isUseMultipleRangeRequest: false })
-    const info = await provider.getLatestVersion()
-    assert.equal(info.version, rcVersion)
-    assert.equal(info.tag, tag)
-    assert.equal(await updater.isUpdateAvailable(info), available)
-    assert.deepEqual(requests, [`${base}.atom`, `${base}/download/${tag}/rc.yml`])
-    assert.equal(provider.resolveFiles(info)[0].url.href, `${base}/download/${tag}/${filename}`)
-  }
-})
+for (const [channel, prefix] of [['rc', '0.2.1-rc.3.20261104'], ['alpha', '0.4.0-alpha.2.20261226']]) {
+  test(`the real GitHub provider selects Next ${channel} metadata and compares the complete installed version`, async () => {
+    const offeredVersion = prefix + '.12'
+    const base = `https://github.com/${NEXT_DESKTOP_IDENTITY.repository}/releases`
+    const tag = `v${offeredVersion}`
+    const filename = `dsh-next-${offeredVersion}-win-x64-unsigned.exe`
+    const other = channel === 'rc' ? 'v9.9.9-beta.1' : 'v9.9.9-rc.1'
+    const feed = `<feed>${[other, tag].map(value => `<entry><title>${value}</title>`
+      + `<link href="${base}/tag/${value}"/><content>Release</content></entry>`).join('')}</feed>`
+    const metadata = `version: ${offeredVersion}\nfiles:\n  - url: ${filename}\n    sha512: ${Buffer.alloc(64).toString('base64')}\n    size: 1234\n`
+    for (const [version, available] of [
+      [prefix + '.11', true],
+      [offeredVersion, false],
+      [prefix + '.13', false],
+    ]) {
+      // AppUpdater accepts an app adapter, so the shipping parser and comparison need no Electron process.
+      const updater = new AppUpdater(undefined, { version })
+      updater.channel = channel
+      updater.allowPrerelease = true
+      updater.allowDowngrade = false
+      const requests = []
+      const executor = { request: async (options) => {
+        const url = `${options.protocol}//${options.hostname}${options.path}`
+        requests.push(url)
+        if (url === `${base}.atom`) return feed
+        assert.equal(url, `${base}/download/${tag}/${channel}.yml`)
+        return metadata
+      } }
+      const provider = new GitHubProvider({ provider: 'github', owner: 'xue-ding-e', repo: 'DSH-Next', channel },
+        updater, { platform: 'win32', executor, isUseMultipleRangeRequest: false })
+      const info = await provider.getLatestVersion()
+      assert.equal(info.version, offeredVersion)
+      assert.equal(info.tag, tag)
+      assert.equal(await updater.isUpdateAvailable(info), available)
+      assert.deepEqual(requests, [`${base}.atom`, `${base}/download/${tag}/${channel}.yml`])
+      assert.equal(provider.resolveFiles(info)[0].url.href, `${base}/download/${tag}/${filename}`)
+    }
+  })
+}
 
 test('release asset verification checks the client version, display version and source commit', async () => {
   const verify = workflow.jobs.windows.steps.find(step => step.name === 'Verify release asset').run

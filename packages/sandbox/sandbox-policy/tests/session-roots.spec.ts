@@ -1,18 +1,35 @@
+import type { Session } from '@deepseek-ai/dsh-session-store'
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { afterEach, describe, expect, it } from 'vitest'
 import SandboxPolicyService from '../src/index.ts'
 
 const contexts: Context[] = []
 afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose())) })
+async function sessionAt(ctx: Context, id: string, cwd?: string): Promise<Session> {
+  const sessionId = brandString<SessionId>(id)
+  return createUnpublishedSession(ctx, {
+    id: sessionId,
+    header: {
+      version: SESSION_FORMAT_VERSION,
+      id: sessionId,
+      createdAt: 0,
+      isSeeded: false,
+      ...cwd === undefined ? {} : { cwd },
+    },
+  })
+}
+
 async function fixture() {
   const ctx = new Context()
   contexts.push(ctx)
-  await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: '/fallback' })
-  const session = ctx.sessions.create(SessionId('roots-owner'), { meta: { cwd: '/primary' } })
+  const session = await sessionAt(ctx, 'roots-owner', '/primary')
   return { ctx, session }
 }
 
@@ -34,7 +51,7 @@ describe('unapproved Session root requests', () => {
     expect(ctx.sandboxPolicy.requestedRootsOf(session)).toBeNull()
     ctx.sandboxPolicy.initializeRequestedRoots(session, [])
     expect(() => { ctx.sandboxPolicy.initializeRequestedRoots(session, [{ path: '/later', access: 'reference' }]) }).toThrow(/already/)
-    const started = ctx.sessions.create(SessionId('started'), { meta: { cwd: '/primary' } })
+    const started = await sessionAt(ctx, 'started', '/primary')
     started.append('turn/start', { turn: 1 })
     expect(() => { ctx.sandboxPolicy.initializeRequestedRoots(started, []) }).toThrow(/started/)
   })
@@ -42,8 +59,8 @@ describe('unapproved Session root requests', () => {
     const { ctx, session } = await fixture()
     const before = session.snapshotEvents()
     ctx.sandboxPolicy.initializeRequestedRoots(session, [{ path: '/external', access: 'write' }])
-    const imported = ctx.sessions.create(SessionId('imported'), { meta: { cwd: '/primary' }, seed: session.snapshotEvents() })
-    const earlier = ctx.sessions.create(SessionId('earlier-cut'), { meta: { cwd: '/primary' }, seed: before })
+    const imported = await createUnpublishedSession(ctx, { id: brandString<SessionId>('imported'), header: { ...session.header, id: brandString<SessionId>('imported') }, seed: session.snapshotEvents() })
+    const earlier = await createUnpublishedSession(ctx, { id: brandString<SessionId>('earlier-cut'), header: { ...session.header, id: brandString<SessionId>('earlier-cut') }, seed: before })
     expect(ctx.sandboxPolicy.requestedRootsOf(imported)).toEqual([{ path: '/external', access: 'write' }])
     expect(ctx.sandboxPolicy.requestedRootsOf(earlier)).toBeNull()
     expect(ctx.sandboxPolicy.resolve({ session: imported })).not.toHaveProperty('additionalWritableRoots')

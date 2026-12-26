@@ -12,6 +12,7 @@ import {
 } from './highlight.ts'
 import type { HighlightSpan, StreamingHighlightFrame } from './highlight.ts'
 import { useViewportHighlighting } from './useViewportHighlighting.ts'
+import { useFenceSource, useMarkdownNodeRef, type MarkdownNodeMeta } from './range-to-markdown.ts'
 import css from './CodeBlock.module.css'
 
 export interface CodeBlockProps {
@@ -108,6 +109,26 @@ function renderLine(line: readonly HighlightSpan[], index: number): ReactNode {
   )
 }
 
+/** Header banner for a block that has no owner toolbar: the language label and the copy action. */
+function CodeBanner({ lang, copied, copyLabel, copiedLabel, onCopy }: {
+  readonly lang: string | undefined
+  readonly copied: boolean
+  readonly copyLabel: string
+  readonly copiedLabel: string
+  readonly onCopy: () => void
+}) {
+  return (
+    <div className={css.banner} data-code-block-banner>
+      <div className={css.infostring} data-text-interaction-exclude="">{lang ?? ''}</div>
+      <div className={css.action}>
+        <button type="button" className={css.copyButton} onClick={onCopy}>
+          {copied ? copiedLabel : copyLabel}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 export function CodeBlock({
   code, lang, diff, streaming, className, contentRef, lineNumbers = false, showHeader = true, copyLabel, copiedLabel, toolbarLabels, wrap,
 }: CodeBlockProps) {
@@ -115,7 +136,19 @@ export function CodeBlock({
   const diffRows = useMemo(() => ((diff ?? isDiffFenceLanguage(lang)) ? parseDiffFence(trimmed) : undefined),
     [trimmed, lang, diff])
   const sourceLines = lineNumbers ? trimmed.split('\n') : undefined
-  const rootRef = useRef<HTMLDivElement>(null)
+  const fenceSource = useFenceSource()
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const fenceMeta = useMemo((): MarkdownNodeMeta => ({
+    kind: 'fence',
+    lang: fenceSource === null ? lang : fenceSource.lang,
+    meta: fenceSource?.meta,
+    code: fenceSource === null ? trimmed : fenceSource.code,
+  }), [fenceSource, lang, trimmed])
+  const registerRoot = useMarkdownNodeRef(fenceMeta)
+  const setRootElement = useCallback((element: HTMLDivElement | null) => {
+    rootRef.current = element
+    registerRoot(element)
+  }, [registerRoot])
   // Diff rows join the same viewport gate as grammar-highlighted fences, so an
   // off-screen fence paints its row colors without tokenizing the body.
   const highlighting = useViewportHighlighting(rootRef, diffRows === undefined ? lang : 'diff')
@@ -220,6 +253,9 @@ export function CodeBlock({
       window.setTimeout(() => { setCopied(false) }, 1000)
     })
   }, [copied, trimmed])
+  const toggleWrapped = useCallback((): void => { setWrapped(value => !value) }, [])
+  // An owner-supplied `wrap` hides the toggle, so the toolbar only offers it when this block owns the state.
+  const wrapToggle = wrap === undefined ? toggleWrapped : undefined
 
   // shiki's HTML output is a static span tree it generated from `code` (no
   // user HTML passes through), the sanctioned innerHTML consumption path per
@@ -241,7 +277,7 @@ export function CodeBlock({
         )
 
   return (
-    <div ref={rootRef} className={clsx(css.block, 'md-code-block', lineNumbers && css.numbered, diffRows !== undefined && !lineNumbers && css.diffFence, toolbarLabels !== undefined && css.card, className)}
+    <div ref={setRootElement} className={clsx(css.block, 'md-code-block', lineNumbers && css.numbered, diffRows !== undefined && !lineNumbers && css.diffFence, toolbarLabels !== undefined && css.card, className)}
       data-line-numbers={lineNumbers || undefined}
       data-code-wrap={toolbarLabels === undefined ? undefined : wrapped}
       style={sourceLines === undefined ? undefined : {
@@ -252,15 +288,8 @@ export function CodeBlock({
         {toolbarLabels !== undefined ? <CodeToolbar
           lang={lang} labels={toolbarLabels} copyLabel={copyLabel} copiedLabel={copiedLabel}
           copied={copied} wrapped={wrapped} onCopy={onCopy}
-          onWrap={wrap === undefined ? () => { setWrapped(value => !value) } : undefined}
-        /> : <div className={css.banner} data-code-block-banner>
-          <div className={css.infostring} data-text-interaction-exclude="">{lang ?? ''}</div>
-          <div className={css.action}>
-            <button type="button" className={css.copyButton} onClick={onCopy}>
-              {copied ? copiedLabel : copyLabel}
-            </button>
-          </div>
-        </div>}
+          onWrap={wrapToggle}
+        /> : <CodeBanner lang={lang} copied={copied} copyLabel={copyLabel} copiedLabel={copiedLabel} onCopy={onCopy} />}
       </div>}
       <div ref={contentRef} className={css.content} data-code-block-content>{body}</div>
     </div>

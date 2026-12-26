@@ -95,7 +95,7 @@ export function confirmSessionRoots(ctx: Context, sessionId: SessionId, nonce: s
  * @param nonce - preview nonce.
  */
 export function cancelSessionRoots(ctx: Context, sessionId: SessionId, nonce: string): Promise<void> {
-  return withRootPolicy(ctx, sessionId, (policy, agent) => policy.cancelRootApproval(agent, nonce))
+  return withRootPolicy(ctx, sessionId, (policy, agent) => { policy.cancelRootApproval(agent, nonce) })
 }
 
 /** Compare provider generations rather than Cordis contextual views. */

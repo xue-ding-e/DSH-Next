@@ -10,8 +10,10 @@ import { loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
 import WorkspaceFiles, { type WorkspaceFileScope } from '@deepseek-ai/dsh-api-workspace-files'
 import OfficeKit from '@deepseek-ai/dsh-office-kit'
 import * as DocumentPreview from '@deepseek-ai/dsh-client-ui-sidebar-documentpreview'
-import SessionStore, { type SessionId } from '@deepseek-ai/dsh-session'
+import { type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import { MemorySessionDataService, createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import { FsError } from '@deepseek-ai/dsh-fs'
@@ -51,7 +53,8 @@ it('loads the shipped Office rows with separately patched settings and authorize
   ], (message) => { throw new Error(message) }).data
   expect(configured.find(row => row.id === 'ui-sidebar-documentpreview')!.config).toEqual(clientConfig)
   await writeFile(configPath, JSON.stringify([
-    { name: '@deepseek-ai/dsh-session' },
+    { name: '@deepseek-ai/dsh-agent-loop-testkit' },
+    { name: '@deepseek-ai/dsh-session-store' },
     { name: '@deepseek-ai/dsh-session-projection' },
     { name: '@deepseek-ai/dsh-sandbox-policy', config: { workspaceRoot: directory } },
     { name: '@deepseek-ai/dsh-fs-local', config: { cwd: directory } },
@@ -76,7 +79,8 @@ it('loads the shipped Office rows with separately patched settings and authorize
   ctx.loader.builtins.include = Include
   // Loader's native imports must share the test's source-plane Service classes.
   const modules = new Map<string, unknown>([
-    ['@deepseek-ai/dsh-session', SessionStore],
+    ['@deepseek-ai/dsh-agent-loop-testkit', MemorySessionDataService],
+    ['@deepseek-ai/dsh-session-store', SessionStore],
     ['@deepseek-ai/dsh-session-projection', SessionProjectionRegistry],
     ['@deepseek-ai/dsh-sandbox-policy', SandboxPolicyService],
     ['@deepseek-ai/dsh-fs-local', LocalFileSystem],
@@ -101,7 +105,7 @@ it('loads the shipped Office rows with separately patched settings and authorize
   expect(preview.office.get()).toEqual({ maxCachedEntries: 3, maxCachedBytes: 8192, maxPending: 8, maxReaders: 32 })
 
   const id = brandString<SessionId>('office-loader')
-  const session = ctx.sessions.create(id, { meta: { cwd: directory } })
+  const session = await createLiveSession(ctx, { id, meta: { cwd: directory } })
   const lookup = ctx.typert.lookups.get('workspaceFileScope')!
   const scope = await lookup.resolve(id) as WorkspaceFileScope | undefined
   if (scope === undefined) throw new Error('Expected the Session workspace scope')
@@ -109,27 +113,27 @@ it('loads the shipped Office rows with separately patched settings and authorize
   const sourcePath = join(directory, 'report.docx')
   await writeFile(sourcePath, 'authorized OOXML')
   const signal = new AbortController().signal
-  const version = (await ctx.workspaceFiles.stat(scope, 'report.docx', signal)).version
+  const version = (await ctx.workspaceFiles.stat(scope, { path: sourcePath }, signal)).version
   const before = session.seq
-  const result = await ctx.officeKit.render(scope, 'report.docx', 'foreground', signal)
+  const result = await ctx.officeKit.render(scope, sourcePath, 'foreground', signal)
   expect(result).toEqual({ absolutePath: sourcePath, version, offset: 0, eof: true, bytes: pdf.length,
     data: Uint8Array.from(pdf), missingFonts: ['Missing Serif'], generation: ctx.officeKit.generation })
   const readAgain = vi.spyOn(ctx.fs, 'readBytes')
-  expect(await ctx.officeKit.render(scope, 'report.docx', 'foreground', signal)).toEqual(result)
+  expect(await ctx.officeKit.render(scope, sourcePath, 'foreground', signal)).toEqual(result)
   expect(readAgain).not.toHaveBeenCalled()
   expect(await readFile(sourcePath, 'utf8')).toBe('authorized OOXML')
   expect(session.seq).toBe(before)
   expect(ctx.get('agents')).toBeUndefined()
   const { maxConcurrentConversions: _count, outputDirectory: _outputs, ...kitOptions } = providerConfig
   expect(kit.create).toHaveBeenCalledWith(expect.objectContaining(kitOptions))
-  await expect(ctx.officeKit.render(scope, 'missing.docx', 'foreground', signal))
+  await expect(ctx.officeKit.render(scope, join(directory, 'missing.docx'), 'foreground', signal))
     .rejects.toMatchObject({ code: 'workspace-file/not-found' })
   const refusal = new FsError('read refused', 'FS_SANDBOX_DENIED')
   vi.spyOn(ctx.fs, 'stat').mockRejectedValueOnce(refusal)
-  await expect(ctx.officeKit.render(scope, 'report.docx', 'foreground', signal)).rejects.toBe(refusal)
+  await expect(ctx.officeKit.render(scope, sourcePath, 'foreground', signal)).rejects.toBe(refusal)
   if (process.platform !== 'win32') {
     await symlink(sourcePath, join(directory, 'link.docx'))
-    await expect(ctx.officeKit.render(scope, 'link.docx', 'foreground', signal))
+    await expect(ctx.officeKit.render(scope, join(directory, 'link.docx'), 'foreground', signal))
       .rejects.toMatchObject({ code: 'workspace-file/not-regular-file' })
   }
   expect(render).toHaveBeenCalledOnce()

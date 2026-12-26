@@ -37,6 +37,13 @@ describe('Next package identity', () => {
     expect(Object.keys(environment).filter(name => name.startsWith('GIT_CONFIG_'))).toEqual([])
   })
 
+  it.each([['linux', 'x64'], ['win32', 'arm64']] as const)(
+    'rejects an unsupported Next feed target %s %s', (platform, arch) => {
+      expect(() => createElectronBuilderConfig(nextDesktopPackageEnvironment({}), platform, arch))
+        .toThrow(/unsupported distribution target/u)
+    },
+  )
+
   it.each([['win32', 'x64'], ['darwin', 'arm64'], ['darwin', 'x64']] as const)(
     'builds an independent unsigned %s %s distribution with the GitHub update feed', (platform, arch) => {
       const environment = nextDesktopPackageEnvironment({ DSH_DESKTOP_APP_ID: 'com.deepseek.harness',

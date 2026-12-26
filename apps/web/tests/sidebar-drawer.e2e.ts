@@ -284,7 +284,7 @@ it('overlays the conversation and closes after navigation without losing its sid
       await workspaceRow.tap()
       for (const button of await workspaceButtons.all()) await button.waitFor()
       await drawer.getByRole('button', { name: 'Search sessions', exact: true }).tap()
-      const search = drawer.getByPlaceholder('Search session names')
+      const search = drawer.getByPlaceholder('Search sessions')
       expect(await search.evaluate(el => getComputedStyle(el).fontSize)).toBe('16px')
       await drawer.getByRole('button', { name: 'Clear search', exact: true }).tap()
       await frame.evaluate((el) => { el.style.setProperty('--ds-transition-duration-slow', '100s') })
@@ -451,7 +451,7 @@ it('overlays the conversation and closes after navigation without losing its sid
       await expect.poll(async () => (await main.boundingBox())?.height).toBe(844)
       await opener.tap()
       await expect.poll(async () => (await drawer.boundingBox())?.height).toBe(844)
-      const searchWithKeyboard = drawer.getByPlaceholder('Search session names')
+      const searchWithKeyboard = drawer.getByPlaceholder('Search sessions')
       await drawer.getByRole('button', { name: 'Search sessions', exact: true }).tap()
       await searchWithKeyboard.tap()
       await searchWithKeyboard.fill('retained search')
@@ -501,7 +501,7 @@ it('overlays the conversation and closes after navigation without losing its sid
         await opener.tap()
         await expect.poll(() => main.boundingBox()).toEqual({ x: 475.5, y: 0, width: 475.5, height: 669 })
         expect(await page.locator('[data-side="sidebar"]').count()).toBe(0)
-        const foldSearch = page.getByPlaceholder('Search session names')
+        const foldSearch = page.getByPlaceholder('Search sessions')
         if (!(await foldSearch.isVisible())) await page.getByRole('button', { name: 'Search sessions', exact: true }).tap()
         await foldSearch.fill('fold search')
         const wideFrame = page.locator('[data-rightbar-collapsed]')
@@ -541,7 +541,7 @@ it('overlays the conversation and closes after navigation without losing its sid
       try {
         await pointerPage.goto(scaffold.authenticatedUrl)
         await pointerPage.getByRole('button', { name: 'Open sidebar', exact: true }).click()
-        expect(await pointerPage.getByPlaceholder('Search session names').evaluate(el => getComputedStyle(el).fontSize)).toBe('13px')
+        expect(await pointerPage.getByPlaceholder('Search sessions').evaluate(el => getComputedStyle(el).fontSize)).toBe('13px')
         const pointerWorkspace = pointerPage.locator('[data-row-key^="workspace:"]').first()
         const pointerWorkspaceButtons = pointerWorkspace.getByRole('button', { includeHidden: true })
         await pointerWorkspace.click()
@@ -580,7 +580,7 @@ it('overlays the conversation and closes after navigation without losing its sid
         await pointerDrawer.waitFor()
         expect(await pointerDrawer.evaluate(el => el.contains(document.activeElement))).toBe(true)
         await pointerPage.getByRole('button', { name: 'Search sessions', exact: true }).click()
-        await expect.poll(() => pointerPage.getByPlaceholder('Search session names')
+        await expect.poll(() => pointerPage.getByPlaceholder('Search sessions')
           .evaluate(el => el === document.activeElement)).toBe(true)
         await pointerPage.setViewportSize({ width: 768, height: 844 })
         await pointerPage.locator('[data-sidebar-drawer]').waitFor({ state: 'detached' })
@@ -716,14 +716,14 @@ it('keeps drawer shortcuts and hit targets above fullscreen and floating right p
           }, coveredPoint)).toBe(true)
         }
         await page.keyboard.press(`${primary}+Alt+k`)
-        await expect.poll(() => drawer.getByPlaceholder('Search session names').evaluate(el => document.activeElement === el)).toBe(true)
+        await expect.poll(() => drawer.getByPlaceholder('Search sessions').evaluate(el => document.activeElement === el)).toBe(true)
         await page.keyboard.press(toggle)
         await drawer.waitFor({ state: 'hidden' })
         expect(await panel.evaluate(el => el.closest('[inert]') === null)).toBe(true)
       }
       await page.keyboard.press(`${primary}+Alt+k`)
       await drawer.waitFor()
-      await expect.poll(() => drawer.getByPlaceholder('Search session names')
+      await expect.poll(() => drawer.getByPlaceholder('Search sessions')
         .evaluate(el => el === document.activeElement)).toBe(true)
       await page.keyboard.press(toggle)
       await drawer.waitFor({ state: 'hidden' })
@@ -746,6 +746,63 @@ it('keeps drawer shortcuts and hit targets above fullscreen and floating right p
       const point = { x: (Math.max(0, box.x) + Math.min(390, box.x + box.width)) / 2, y: box.y + 40 }
       await expect.poll(() => floating.evaluate((el, at) => el.contains(document.elementFromPoint(at.x, at.y)), point)).toBe(true)
       await assertAboveRightPanel(point)
+    } finally {
+      await browser.close()
+    }
+  } finally {
+    await scaffold.close()
+  }
+})
+
+it('shows a fixed footer-action popover past the sidebar column and the open drawer', async () => {
+  const scaffold = await launchWebScaffold({
+    extraOverlayPath: fileURLToPath(new URL('./pin-browse-picker.overlay.yml', import.meta.url)),
+    extraInstallAnchors: [fileURLToPath(new URL('./fixtures/plugins/fixture-sidebar-footer-popover/package.json', import.meta.url))],
+  })
+  try {
+    await scaffold.ctx.loader.create({ name: '@fixture/sidebar-footer-popover' })
+    const browser = await chromium.launch()
+    try {
+      const page = await browser.newPage({ viewport: { width: 1024, height: 844 }, locale: 'en-US' })
+      const console = watchConsole(page)
+      await page.goto(scaffold.authenticatedUrl)
+      await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).waitFor()
+      const trigger = page.locator('[data-slot="sidebar"]').getByRole('button', { name: 'Footer popover', exact: true })
+      const popover = page.locator('[data-footer-popover]')
+      // A clip leaves the popover's box intact, so only a hit test past the column edge shows whether it paints there.
+      const reach = () => popover.evaluate((panel) => {
+        const edge = panel.closest('[data-slot="sidebar"]')!.parentElement!.getBoundingClientRect().right
+        const box = panel.getBoundingClientRect()
+        const hit = document.elementFromPoint((edge + box.right) / 2, box.top + box.height / 2)
+        return { overhang: box.right - edge, shown: hit !== null && panel.contains(hit) }
+      })
+      await trigger.click()
+      await popover.waitFor()
+      const column = await reach()
+      expect(column.overhang).toBeGreaterThan(0)
+      expect(column.shown).toBe(true)
+      await trigger.click()
+      await popover.waitFor({ state: 'detached' })
+
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.locator('[data-sidebar-drawer][data-sidebar-collapsed]').waitFor()
+      const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true })
+      await drawer.waitFor({ state: 'hidden' })
+      await page.getByRole('button', { name: 'Open sidebar', exact: true }).click()
+      await drawer.waitFor()
+      // The popover anchors where its trigger stands when it opens, so the slide lands first.
+      await drawer.evaluate((el) => {
+        for (const animation of el.closest('[data-sidebar-drawer]')!.getAnimations({ subtree: true })) {
+          if (animation instanceof CSSTransition) animation.finish()
+        }
+      })
+      await trigger.click()
+      await popover.waitFor()
+      const open = await reach()
+      expect(open.overhang).toBeGreaterThan(0)
+      expect(open.shown).toBe(true)
+      expect(console.pageErrors).toEqual([])
+      expect(console.warnings).toEqual([])
     } finally {
       await browser.close()
     }

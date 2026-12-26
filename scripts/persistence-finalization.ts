@@ -141,7 +141,8 @@ export function loadPersistenceFinalization(root: string, history: Pick<Persiste
     const predecessors = new Set<string>()
     for (const entry of selected) for (const change of entry.record.changes) {
       const previous = change.previous
-      const ids = previous === null ? [] : typeof previous === 'string' ? [previous] : previous.map(parent => parent.id)
+      if (previous === null) continue
+      const ids = typeof previous === 'string' ? [previous] : previous.map(parent => parent.id)
       for (const id of ids) {
         if (!Object.hasOwn(locked, id)) throw new Error(`${file}: accepted history omits predecessor ${id}`)
         predecessors.add(JSON.stringify([id, change.root]))

@@ -1,4 +1,5 @@
 /** Resolve only the originating message's captured identity or a canonical mention URI. */
+import { HarnessError } from '@deepseek-ai/dsh-llm/error'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { parseSessionReferenceText } from '@deepseek-ai/dsh-session-reference/uri'
 
@@ -15,5 +16,5 @@ export function sessionReferenceTarget(
   if (sessionId !== undefined) return sessionId
   const explicit = parseSessionReferenceText(raw).references
   if (explicit.length === 1 && explicit[0] !== undefined) return explicit[0].sessionId
-  throw new Error('Session reference requires an exact target')
+  throw new HarnessError('Session reference requires an exact target', 'SESSION_REFERENCE_INVALID')
 }

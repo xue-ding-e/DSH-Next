@@ -88,10 +88,12 @@ describe('desktop package-set selection', () => {
     const files = [
       'package/lib/index.js',
       'package/lib/cli.js',
+      'package/cordis.patch.yml',
     ]
     expect(() => {
       assertDesktopHostPackageFiles(files)
     }).not.toThrow()
+    expect(() => { assertDesktopHostPackageFiles(files.slice(0, 2)) }).toThrow(/cordis\.patch\.yml/u)
     expect(() => {
       assertDesktopHostPackageFiles(files.slice(1))
     }).toThrow(/lib\/index\.js/u)
@@ -101,11 +103,11 @@ describe('desktop package-set selection', () => {
 
 const macProvider = '@deepseek-ai/dsh-cua-macos'
 const windowsProvider = '@deepseek-ai/dsh-cua-windows'
-const cuaBundle = '@deepseek-ai/dsh-cua-bundle'
+const webBundle = '@deepseek-ai/dsh-web-app'
 const targetManifests = () => new Map<string, PackedDesktopPackage>([
-  ['@deepseek-ai/dsh', packed('@deepseek-ai/dsh', { dependencies: { [cuaBundle]: '1.0.0' } })],
+  ['@deepseek-ai/dsh', packed('@deepseek-ai/dsh', { dependencies: { [webBundle]: '1.0.0' } })],
   ['@deepseek-ai/dsh-desktop-host', packed('@deepseek-ai/dsh-desktop-host')],
-  [cuaBundle, packed(cuaBundle, {
+  [webBundle, packed(webBundle, {
     optionalDependencies: { [macProvider]: '1.0.0', [windowsProvider]: '1.0.0' },
     dependencies: { '@deepseek-ai/dsh-cua': '1.0.0' },
   })],
@@ -115,13 +117,14 @@ const targetManifests = () => new Map<string, PackedDesktopPackage>([
 ])
 
 it.each([
-  ['darwin', 'arm64', true], ['darwin', 'x64', true], ['win32', 'x64', false],
+  ['darwin', 'arm64', true], ['darwin', 'x64', true],
+  ['win32', 'x64', false], ['win32', 'arm64', false], ['linux', 'x64', false],
 ] as const)('selects the CUA native tarball for target %s/%s independently of the host', (platform, arch, included) => {
   const selected = selectDesktopPackageClosure(targetManifests(), { platform, arch }).map(entry => entry.manifest.name)
   expect(selected.includes(macProvider)).toBe(included)
-  expect(selected.includes(windowsProvider)).toBe(platform === 'win32')
+  expect(selected.includes(windowsProvider)).toBe(platform !== 'darwin')
   expect(selected).toContain('@deepseek-ai/dsh-cua')
-  expect(selected).toContain(cuaBundle)
+  expect(selected).toContain(webBundle)
 })
 
 it.each([
@@ -142,8 +145,9 @@ it.each([{ os: 'darwin' }, { cpu: [42] }])('rejects malformed platform constrain
 })
 
 it.each([
-  undefined, 'dsh-cua-windows.exe', 'dsh-cua-windows.runtimeconfig.json', 'coreclr.dll',
-])('requires the self-contained Windows helper when setting up Desktop packages (omits %s)', (missing) => {
+  undefined, 'dsh-cua-windows.exe', 'dsh-cua-windows.exe.config', 'CuaProtocol.dll',
+  'System.CommandLine.dll', 'System.Text.Json.dll', 'dsh-app-cast-helper.exe', 'dsh-app-cast-helper.json',
+])('requires the Windows .NET Framework helper when setting up Desktop packages (omits %s)', (missing) => {
   const root = mkdtempSync(join(tmpdir(), 'desktop-platform-packages-'))
   onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })
   const inputs = join(root, 'inputs')
@@ -162,8 +166,8 @@ it.each([
     if (name === windowsProvider) {
       const helper = join(folder, 'native', 'bin', 'win-x64')
       mkdirSync(helper, { recursive: true })
-      for (const file of ['dsh-cua-windows.exe', 'dsh-cua-windows.dll', 'dsh-cua-windows.deps.json',
-        'dsh-cua-windows.runtimeconfig.json', 'hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll']) {
+      for (const file of ['dsh-cua-windows.exe', 'dsh-cua-windows.exe.config', 'CuaProtocol.dll',
+        'System.CommandLine.dll', 'System.Text.Json.dll', 'dsh-app-cast-helper.exe', 'dsh-app-cast-helper.json']) {
         if (file !== missing) writeFileSync(join(helper, file), 'fixture')
       }
     }

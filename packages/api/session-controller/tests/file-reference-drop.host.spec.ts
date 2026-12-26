@@ -5,7 +5,9 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
@@ -16,7 +18,6 @@ import RemoteAccess, { type RemoteAccessBinding, type RemoteAccessCondition } fr
 import { Peer } from '@deepseek-ai/dsh-client-connection'
 import type { Principal, RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, expect, it, vi } from 'vitest'
-import { SessionFileReferences } from '../src/file-references.ts'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface PrincipalMap { 'file-drop-test': { readonly kind: 'file-drop-test' } }
@@ -34,20 +35,21 @@ async function setup(crossRoot = false, accessInstalled = true) {
   await writeFile(path, 'synthetic only')
   const ctx = new Context()
   cleanups.push(() => ctx.fiber.dispose())
+  await ctx.plugin(TypertRegistry)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SystemPrompt, { personaPrefix: '' })
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(LocalFileSystem)
   await ctx.plugin(WorkingDirectory)
-  await ctx.plugin(TypertRegistry)
   await ctx.plugin(LocalFileReferences)
   if (accessInstalled) await ctx.plugin(RemoteAccess)
-  const makeAgent = (id: string, cwd: string): Agent => ({
-    id: SessionId(id), session: ctx.sessions.create(SessionId(id), { meta: { cwd } }), ctx,
+  const makeAgent = async (id: string, cwd: string): Promise<Agent> => ({
+    id: SessionId(id), session: await createLiveSession(ctx, { id: SessionId(id), meta: { cwd } }), ctx,
   }) as Agent
-  const source = makeAgent('source', root)
-  const target = makeAgent('target', crossRoot ? other : root)
+  const source = await makeAgent('source', root)
+  const target = await makeAgent('target', crossRoot ? other : root)
   const detachSource = ctx.agents.enter(source)
   const detachTarget = ctx.agents.enter(target)
   cleanups.push(async () => { detachTarget(); detachSource() })
@@ -57,13 +59,12 @@ async function setup(crossRoot = false, accessInstalled = true) {
     resource: { kind: 'session', id }, role: { name: 'test:reference', resource: 'session', actions: ['fileReferences/list', 'session/prompt', 'fileReferences/resolveDrop'] },
   }))
   if (accessInstalled) ctx.remoteAccess.registerPolicy('file-drop-test', { bindings: () => grants })
-  new SessionFileReferences(ctx)
   const invocation: RemoteInvocation = {
-    request: { namespace: 'fileReferences', method: 'resolveDrop', args: {} }, service: 'sessionFileReferences',
+    request: { namespace: 'fileReferences', method: 'resolveDrop', args: {} }, service: 'fileReferences',
     peer: new Peer(ctx, { principal }), signal: new AbortController().signal,
     uplink: <In>(): AsyncIterable<In> => ({ [Symbol.asyncIterator]: () => ({ next: async () => ({ done: true, value: undefined }) }) }),
   }
-  const service = ctx.extend({ invocation }).sessionFileReferences
+  const service = ctx.extend({ invocation }).fileReferences
   const actualList = ctx.fileReferences.list.bind(ctx.fileReferences)
   const list = vi.spyOn(ctx.fileReferences, 'list')
   return { ctx, root, path, source, target, lookup, list, actualList, service,
@@ -181,7 +182,7 @@ it('fails closed for a non-owner without the optional access service but preserv
   await expect(h.resolve()).rejects.toMatchObject({ code: 'file-reference/unavailable' })
   expect(h.lookup).not.toHaveBeenCalled()
   expect(h.list).not.toHaveBeenCalled()
-  expect(await h.ctx.sessionFileReferences.resolveDrop(h.target, h.source.id, h.path, 'file', new AbortController().signal))
+  expect(await h.ctx.fileReferences.resolveDrop(h.target, h.source.id, h.path, 'file', new AbortController().signal))
     .toEqual({ path: h.path.replaceAll('\\', '/'), kind: 'file' })
 })
 
@@ -241,6 +242,7 @@ it.each(['lookup', 'source-list', 'target-list'] as const)('rejects endpoint-onl
     }
     gate.resolve(undefined)
     await rejected
-    expect(h.list).toHaveBeenCalledTimes(phase === 'lookup' ? 0 : phase === 'source-list' ? 1 : 2)
+    const calls = { lookup: 0, 'source-list': 1, 'target-list': 2 }
+    expect(h.list).toHaveBeenCalledTimes(calls[phase])
   } finally { gate.resolve(undefined); await pending.catch(() => undefined) }
 })

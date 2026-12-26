@@ -4,7 +4,7 @@ import type { LexicalEditor, NodeKey } from 'lexical'
 import type { QuoteSummary } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
   $addUpdateTag, $createParagraphNode, $createTextNode, $getAdjacentNode, $isTextNode,
-  $getRoot, $getSelection, $getNodeByKey, $isRangeSelection,
+  $getRoot, $getSelection, $getNodeByKey, $isRangeSelection, $setSelection,
   BLUR_COMMAND, CLEAR_HISTORY_COMMAND, COMMAND_PRIORITY_BEFORE_CRITICAL, COMMAND_PRIORITY_CRITICAL, createEditor,
   HISTORY_MERGE_TAG, PASTE_TAG,
   RootNode, SELECTION_CHANGE_COMMAND, SKIP_DOM_SELECTION_TAG, KEY_BACKSPACE_COMMAND, KEY_DELETE_COMMAND, HISTORY_PUSH_TAG,
@@ -162,6 +162,24 @@ export class DraftEditorRuntime {
       return
     }
     this.editor.update(fn, { discrete: true, ...(tag === undefined ? {} : { tag }) })
+  }
+
+  /**
+   * Focus the editor and restore its stored selection. Edits made while the
+   * editor is unfocused skip the DOM selection, and Lexical begins a focus made
+   * inside a drop event or outside any event from that stale DOM selection, so
+   * an editor that was unfocused has its stored selection applied again.
+   * Called from inside an update of this editor, it focuses without restoring.
+   */
+  focus(): void {
+    const root = this.editor.getRootElement()
+    // Reading through the editor commits a pending update first, so this is its newest selection.
+    const stored = !this.editor._updating && root?.contains(root.ownerDocument.activeElement) === false
+      ? this.editor.read($getSelection)
+      : null
+    root?.focus({ preventScroll: true })
+    this.editor.focus()
+    if (stored !== null) this.editor.update(() => { $setSelection(stored.clone()) })
   }
 
   /**
@@ -350,14 +368,15 @@ export class DraftEditorRuntime {
   /**
    * Insert an ordered file-reference batch after the live selection without deleting it.
    * @param references - validated references in source order.
-   * @returns whether the live insertion position accepted the batch.
+   * @param retainedEnd - drop position from the last retained draft selection, before browser drag focus changed.
+   * @returns whether the insertion position accepted the batch.
    */
-  insertFileReferences(references: readonly ReferenceInsert[]): boolean {
+  insertFileReferences(references: readonly ReferenceInsert[], retainedEnd?: number): boolean {
     if (references.length === 0) return true
     let applied = false
     this.applyEdit(() => {
       const projection = $projectComposer(key => this.occurrenceIdOf(key))
-      const at = projection.selection?.end ?? projection.detectText.length
+      const at = retainedEnd ?? projection.selection?.end ?? projection.detectText.length
       const before = projection.detectText.slice(0, at)
       const nodes = references.flatMap(ref => [$createReferenceChipNode(ref), $createTextNode(' ')])
       if (before !== '' && !/\s$/u.test(before)) nodes.unshift($createTextNode(' '))

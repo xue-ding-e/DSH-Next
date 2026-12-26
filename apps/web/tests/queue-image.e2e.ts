@@ -186,6 +186,9 @@ describe('web e2e: queued image submission', () => {
       () => page.getByRole('button', { name: /^3 turns 3 steps/ }).count(),
       { timeout: 15_000 },
     ).toBe(1)
+    const messages = page.locator('[data-chat-flow-kind="user"]')
+    await expect.poll(() => messages.getByRole('button', { name: 'Edit and resend', exact: true }).count()).toBe(1)
+    expect(await messages.last().getByRole('button', { name: 'Edit and resend', exact: true }).count()).toBe(1)
     const deliveredSnapshot = await captureStableAria(page, '[class*="centerCol"]', scaffold.workspaceCwd)
     await compareOrRefreshGolden(DELIVERED_EXPECTED, deliveredSnapshot, MODE)
 
@@ -277,7 +280,8 @@ describe('web e2e: queued image submission', () => {
       await input.press('ArrowUp')
       await received.promise
       expect(rejectedItem).toEqual(expect.any(String))
-      expect(recallRequest).toMatchObject({ type: 'client-request', method: 'session/updateQueue', rpcId: expect.any(String), payload: { args: { request: {
+      expect(recallRequest).toHaveProperty('rpcId', expect.any(String))
+      expect(recallRequest).toMatchObject({ type: 'client-request', method: 'session/updateQueue', payload: { args: { request: {
         sessionId: scaffold.ctx.sessions.list()[0]!.id,
         itemId: rejectedItem,
         action: { kind: 'recall', expectedContent: [

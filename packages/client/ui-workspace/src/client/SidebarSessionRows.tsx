@@ -106,7 +106,7 @@ function SidebarSessionRow({ row, current, source, onMove, afterId, ...props }: 
       if (row.archived) { event.preventDefault(); return }
       event.stopPropagation()
       event.dataTransfer.effectAllowed = 'copyMove'
-      writeSessionDragData(event.dataTransfer, row.id, title)
+      writeSessionDragData(event.dataTransfer, row.id, row.title)
       event.dataTransfer.setData(SIDEBAR_SESSION_TYPE, JSON.stringify({ sessionId: row.id, source }))
       preview.start(event)
     }}

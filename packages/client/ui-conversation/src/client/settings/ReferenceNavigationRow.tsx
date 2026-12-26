@@ -1,5 +1,5 @@
 /** General Settings editor for the shared Session-reference pointer gesture. */
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { IconChevronDownOutlineRegular, Menu } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -28,14 +28,19 @@ export function ReferenceNavigationRow({ useReferenceNavigation, setReferenceNav
   const [open, setOpen] = useState(false)
   const [failed, setFailed] = useState(false)
   const [saving, setSaving] = useState(false)
-  const save = async (next: Readonly<SessionReferenceNavigation>): Promise<void> => {
+  const save = useCallback(async (next: Readonly<SessionReferenceNavigation>): Promise<void> => {
     setSaving(true)
     setFailed(false)
     setPending(next)
     try { setFailed(!await setReferenceNavigation(next)) }
     catch (_error: unknown) { setFailed(true) }
     finally { setPending(null); setSaving(false) }
-  }
+  }, [setReferenceNavigation])
+  const closeMenu = useCallback(() => { setOpen(false) }, [])
+  const selectGesture = useCallback((id: string) => {
+    setOpen(false)
+    void save({ ...value, gesture: id as SessionReferenceNavigation['gesture'] })
+  }, [save, value])
   const gestures = ['click', 'double-click', 'modifier-click', 'custom'] as const
   return <div className={ownCss.root}>
     <div className={css.row}>
@@ -43,13 +48,10 @@ export function ReferenceNavigationRow({ useReferenceNavigation, setReferenceNav
         <div className={css.title}>{t('settings.reference.title')}</div>
         <div className={css.desc}>{t('settings.reference.description')}</div>
       </div>
-      <Menu open={open} onClose={() => { setOpen(false) }} align="end" portal
+      <Menu open={open} onClose={closeMenu} align="end" portal
         items={gestures.map(id => ({ id, label: t(`settings.reference.${id}`) }))}
         selectedId={value.gesture}
-        onSelect={(id) => {
-          setOpen(false)
-          void save({ ...value, gesture: id as SessionReferenceNavigation['gesture'] })
-        }}
+        onSelect={selectGesture}
         anchor={<button type="button" className={css.selector} aria-haspopup="menu" aria-expanded={open}
           aria-label={t('settings.reference.title')} disabled={saving} onClick={() => { setOpen(current => !current) }}>
           {t(`settings.reference.${value.gesture}`)}<IconChevronDownOutlineRegular className={css.chevron} />

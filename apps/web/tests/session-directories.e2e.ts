@@ -38,7 +38,7 @@ it('confirms a reference directory for one Session and leaves new Session defaul
     await dialog.getByRole('combobox', { name: reference }).waitFor()
     await dialog.getByRole('button', { name: 'This session' }).click()
     await dialog.getByRole('button', { name: 'Add directory' }).click()
-    const chooser = page.getByRole('dialog', { name: 'Select Workspace Directory' })
+    const chooser = page.getByRole('dialog', { name: 'Select folder', exact: true })
     await chooser.getByRole('button', { name: 'Edit path' }).click()
     const pathInput = chooser.locator('input[aria-label="Edit path"]')
     await pathInput.fill(reference)

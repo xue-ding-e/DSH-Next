@@ -1,5 +1,6 @@
 /**
- * Local-filesystem implementation of `ctx.fileReferences`.
+ * Implementation of `ctx.fileReferences` over the checkout a Session's tool calls target: the Harness host's own
+ * filesystem, or the selected execution host through the optional `ctx.execHosts` service.
  *
  * @module @deepseek-ai/dsh-file-reference-local
  */
@@ -12,6 +13,8 @@ import { lstatSync, realpathSync } from 'node:fs'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import z from '@deepseek-ai/schemastery'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { HarnessError } from '@deepseek-ai/dsh-error'
+import type { ExecHostRegistry, ExecHostRunner } from '@deepseek-ai/dsh-exec-host'
 import FileReferenceService, {
   FILE_REFERENCE_PROMPT,
   type FileReferenceCandidate,
@@ -21,12 +24,15 @@ import {
   DEFAULT_FILE_SEARCH_MAX_ENTRIES,
   DEFAULT_FILE_SEARCH_MAX_RESULTS,
   WorkspaceFileSearch,
+  readLocalWorkspace,
   type FileSearchConfig,
+  type WorkspaceReader,
 } from './search.ts'
+import { listWorkspaceEntries, workspaceEntriesSchema, type WorkspaceReadRequest } from './list-workspace-entries.ts'
 
 export type { FileSearchConfig } from './search.ts'
 
-/** Local file-reference discovery configuration. */
+/** File-reference discovery configuration. */
 export interface Config {
   /** Maximum ranked candidates returned for one query. */
   maxResults?: number
@@ -39,11 +45,16 @@ export interface Config {
 type DiscoveryScope = 'working-directory' | 'confirmed-roots'
 
 interface DirectorySearches {
+  readonly host?: string
   readonly key: string
   readonly searches: Map<string, WorkspaceFileSearch>
 }
 
-/** Local-filesystem owner of the file-reference discovery service. */
+/**
+ * Owner of the file-reference discovery service. Candidates come from the checkout the Session's tool calls target:
+ * its working directory on the Harness host, or the directory of the execution host its last `workspace-root/change`
+ * selected.
+ */
 export class LocalFileReferenceService extends FileReferenceService {
   static inject = ['agents', 'workingDirectory']
   static Config: z<Config> = z.object({
@@ -55,8 +66,16 @@ export class LocalFileReferenceService extends FileReferenceService {
   private readonly candidateChecks = new WeakMap<FileReferenceCandidate, { agent: Agent; valid: () => boolean }>()
   private readonly config: FileSearchConfig
   private readonly searches = new Map<Agent, Map<DiscoveryScope, DirectorySearches>>()
+  private execHostRead: {
+    readonly execHosts: ExecHostRegistry
+    readonly run: ExecHostRunner<WorkspaceReadRequest, FileReferenceCandidate[]>
+  } | undefined
+  /** Reads in flight on either machine; the plugin's disposal waits for them. */
+  private readonly reads = new Set<Promise<FileReferenceCandidate[]>>()
   private readonly promptFibers = new Map<Agent, ReturnType<Context['inject']>>()
   private readonly promptDisposals = new Set<Promise<void>>()
+  /** Set when the plugin unloads; a lookup that resumes afterwards starts no read. */
+  private unloaded = false
 
   constructor(ctx: Context, config: Config = {}) {
     super(ctx)
@@ -93,6 +112,14 @@ export class LocalFileReferenceService extends FileReferenceService {
         this.promptDisposals.delete(task)
       })
     }
+    ctx.inject(['execHosts'], (scope) => {
+      this.execHostRead = {
+        execHosts: scope.execHosts,
+        run: scope.execHosts.define(listWorkspaceEntries, { result: workspaceEntriesSchema }),
+      }
+      // One registry provides `execHosts` at a time, so its unload clears its own definition.
+      scope.effect(() => () => { this.execHostRead = undefined }, 'file-reference-local: execution-host read')
+    })
     for (const agent of ctx.agents.list()) installPrompt(agent)
     ctx.on('agent/created', async ({ agent }) => { await installPrompt(agent) })
     ctx.on('agent/disposed', ({ agent }) => {
@@ -111,6 +138,7 @@ export class LocalFileReferenceService extends FileReferenceService {
       }
     })
     ctx.effect(() => async () => {
+      this.unloaded = true
       for (const scopes of this.searches.values()) {
         for (const { searches } of scopes.values()) {
           for (const search of searches.values()) search.dispose()
@@ -119,10 +147,13 @@ export class LocalFileReferenceService extends FileReferenceService {
       this.searches.clear()
       const promptFibers = [...this.promptFibers.values()]
       this.promptFibers.clear()
-      await Promise.all([
-        ...promptFibers.map(fiber => fiber.dispose()),
-        ...this.promptDisposals,
-      ])
+      // The disposed searches aborted their reads; each has stopped on its machine once it settles.
+      const reads = Promise.allSettled(this.reads)
+      try {
+        await Promise.all([...promptFibers.map(fiber => fiber.dispose()), ...this.promptDisposals])
+      } finally {
+        await reads
+      }
     }, 'file-reference-local: search cache')
   }
 
@@ -134,7 +165,7 @@ export class LocalFileReferenceService extends FileReferenceService {
   private captureDiscoveryScope(agent: Agent, scope: DiscoveryScope) {
     const session = agent.session
     const workingDirectory = agent.ctx.get('workingDirectory')
-    if (workingDirectory === undefined) return undefined
+    if (workingDirectory === undefined || workingDirectory.host(session) !== undefined) return undefined
     const cwd = workingDirectory.get(session)
     const policy = scope === 'confirmed-roots' ? agent.ctx.get('sandboxPolicy') : undefined
     const confirmed = policy?.confirmedRootsOf(session)
@@ -153,7 +184,8 @@ export class LocalFileReferenceService extends FileReferenceService {
     const valid = (): boolean => this.ctx.agents.get(agent.id) === agent && agent.session === session
       && identity(this.ctx.get('fileReferences')) === provider
       && identity(agent.ctx.get('workingDirectory')) === directory
-      && agent.ctx.get('workingDirectory')?.get(session) === cwd
+      && workingDirectory.host(session) === undefined
+      && workingDirectory.get(session) === cwd
       && identity(agent.ctx.get('fs')) === fs
       && confirmedStillCurrent()
       && roots.every((root, index) => rootIdentitySync(root) === disk[index])
@@ -170,6 +202,24 @@ export class LocalFileReferenceService extends FileReferenceService {
     return this.listInScope(agent, query, signal, 'working-directory')
   }
 
+  /**
+   * List candidates of the checkout the agent's tool calls target.
+   * @param agent - target agent, whose Session names the checkout.
+   * @param query - path text following `@` or `@"`.
+   * @param signal - caller cancellation.
+   * @returns deterministic path-only candidates, relative to the checkout's directory unless the query is absolute;
+   *   none once the plugin has unloaded.
+   * @throws the failure of `ctx.workingDirectory.ensure` when no execution host is selected, such as
+   *   `WorkingDirectoryError` `WORKING_DIRECTORY_UNAVAILABLE`.
+   * @throws HarnessError `FILE_REFERENCE_HOST_UNAVAILABLE` when no execution-host registry is loaded, or the
+   *   registry's own `HarnessError` when the host cannot run the read. Both arise only from a read of the selected
+   *   execution host, which a directory query and the first bare query of a checkout need; a bare query of an indexed
+   *   checkout answers from its index.
+   * @throws the caller's abort reason; a bare query that waits for the first index wraps a reason that is not an
+   *   `Error`.
+   * @throws `Error` `file search index disposed` when a read the lookup waits for is cancelled: a later lookup found
+   *   the agent's directory or execution host changed, the agent was disposed, or the plugin unloaded.
+   */
   override list(agent: Agent, query: string, signal: AbortSignal): Promise<FileReferenceCandidate[]> {
     return this.listInScope(agent, query, signal, 'confirmed-roots')
   }
@@ -180,14 +230,67 @@ export class LocalFileReferenceService extends FileReferenceService {
     signal: AbortSignal,
     scope: DiscoveryScope,
   ): Promise<FileReferenceCandidate[]> {
-    const workingDirectory = agent.ctx.get('workingDirectory')
-    if (workingDirectory === undefined) return []
-    const ensured = await workingDirectory.ensure(agent, signal)
+    let host = this.ctx.workingDirectory.host(agent.session)
+    if (host === undefined) {
+      await this.ctx.workingDirectory.ensure(agent, signal)
+      // The plugin can unload while the directory resolves; check before touching ctx or starting a read.
+      if (this.unloaded) return []
+      // Re-read the selected execution host and directory after awaiting: a concurrent workspace-root/change
+      // may have moved the Session while local directory verification was pending.
+      host = this.ctx.workingDirectory.host(agent.session)
+    }
+    signal.throwIfAborted()
+    if (host === undefined) {
+      return this.listLocal(agent, query, signal, scope)
+    }
+    const cwd = host.cwd
+    const key = JSON.stringify([host.id, cwd])
+    let scopes = this.searches.get(agent)
+    if (scopes?.get('working-directory')?.key !== key) {
+      for (const prior of scopes?.values() ?? []) prior.searches.forEach((search) => { search.dispose() })
+      scopes = new Map()
+      this.searches.set(agent, scopes)
+    }
+    let search = scopes.get('working-directory')?.searches.get(cwd)
+    if (search === undefined) {
+      search = new WorkspaceFileSearch(cwd, this.config, this.tracked(this.hostReader(host.id)))
+      scopes.set('working-directory', { key, host: host.id, searches: new Map([[cwd, search]]) })
+    }
+    const result = await search.list(query, signal)
+    if (this.unloaded) return []
+    const current = this.ctx.workingDirectory.host(agent.session)
+    return current?.id === host.id && current.cwd === cwd ? result : []
+  }
+
+  private hostReader(hostId: string): WorkspaceReader {
+    return async (request, readSignal) => {
+      const defined = this.execHostRead
+      if (defined === undefined) {
+        throw new HarnessError(
+          `file references of execution host ${JSON.stringify(hostId)} are unavailable: no execution host registry is loaded`,
+          'FILE_REFERENCE_HOST_UNAVAILABLE',
+        )
+      }
+      try {
+        return await defined.run(defined.execHosts.handle(hostId), request, { signal: readSignal, awaitStop: true })
+      } catch (error) {
+        readSignal.throwIfAborted()
+        throw error
+      }
+    }
+  }
+
+  private async listLocal(agent: Agent, query: string, signal: AbortSignal, scope: DiscoveryScope): Promise<FileReferenceCandidate[]> {
     const discovery = this.captureDiscoveryScope(agent, scope)
-    if (discovery === undefined || discovery.cwd !== ensured || !discovery.valid()) return []
+    if (discovery === undefined || !discovery.valid()) return []
     const { cwd, roots, valid } = discovery
     const key = JSON.stringify(roots)
     let scopes = this.searches.get(agent)
+    const remote = scopes?.get('working-directory')
+    if (remote?.host !== undefined && scopes !== undefined) {
+      for (const current of scopes.values()) current.searches.forEach((search) => { search.dispose() })
+      scopes.clear()
+    }
     if (scopes === undefined) {
       scopes = new Map()
       this.searches.set(agent, scopes)
@@ -196,7 +299,8 @@ export class LocalFileReferenceService extends FileReferenceService {
     if (cached?.key !== key) {
       cached?.searches.forEach((search) => { search.dispose() })
       const config = { ...this.config, maxEntries: Math.max(1, Math.floor(this.config.maxEntries / roots.length)) }
-      cached = { key, searches: new Map(roots.map(root => [root, new WorkspaceFileSearch(root, config)])) }
+      const searches = roots.map(root => [root, new WorkspaceFileSearch(root, config, this.tracked(readLocalWorkspace))] as const)
+      cached = { key, searches: new Map(searches) }
       scopes.set(scope, cached)
     }
     const candidates = new Map<string, FileReferenceCandidate>()
@@ -227,6 +331,17 @@ export class LocalFileReferenceService extends FileReferenceService {
     if (!valid()) return []
     return [...candidates.values()].filter(candidate => this.captureCandidate(agent, candidate)())
       .slice(0, this.config.maxResults)
+  }
+
+  /** Record each read of a reader in {@link reads} until it settles. */
+  private tracked(read: WorkspaceReader): WorkspaceReader {
+    return (request, signal) => {
+      const reading = read(request, signal)
+      this.reads.add(reading)
+      const settled = (): void => { this.reads.delete(reading) }
+      reading.then(settled, settled)
+      return reading
+    }
   }
 }
 

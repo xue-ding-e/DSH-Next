@@ -21,6 +21,10 @@ export type { ConnectionInteractions } from '../connect-protocol.ts'
 export type { ConnectionWebSocket, ConnectionWebSocketFactory } from './socket.ts'
 
 declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** Client Connection transport and RPC handle. */
+    connection: ConnectionHandle
+  }
   interface Events {
     /**
      * A connection generation was established. Wire-derived caches must
@@ -326,7 +330,10 @@ export function installConnection(ctx: Context, options: ConnectionInstallOption
           sinks.onStateChange?.(state)
         },
       }, { ...recovery, ...config })
-      const current = { token, source, controller, stopNetworkWatch: watchBrowserNetwork(controller) }
+      const current = {
+        token, source, controller,
+        stopNetworkWatch: controller.followsBrowserNetwork ? watchBrowserNetwork(controller) : () => {},
+      }
       owner = current
       controller.start()
       return {

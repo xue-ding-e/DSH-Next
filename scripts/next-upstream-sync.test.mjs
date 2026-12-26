@@ -139,6 +139,23 @@ test('project instructions link to the upstream maintenance skill in this checko
   assert.match(readFileSync(join(root, maintenanceSkill), 'utf8'), /^name: dsh-next-upstream-sync\r?$/m)
 })
 
+function testInputs(workflow) {
+  const inputs = workflow.match(/(?:apps|packages|scripts|\.github\/validation)\/[\w./-]+(?:\.(?:spec|test|e2e)\.[cm]?[jt]sx?|\/tests)(?=[\s'"]|$)/gu)
+  assert.ok(inputs?.length, 'Expected explicit regression inputs in the workflow')
+  return inputs
+}
+
+test('Next verification and release both name existing regression files and suites', () => {
+  const root = dirname(dirname(script))
+  for (const name of ['next-sync-validation.yml', 'next-release.yml']) {
+    const workflow = readFileSync(join(root, active, name), 'utf8')
+    const missing = testInputs(workflow).filter(path => !existsSync(join(root, path)))
+    assert.deepEqual(missing, [], name + ' refers to removed test paths: ' + missing.join(', '))
+  }
+  assert.deepEqual(testInputs('pnpm exec vitest run packages/a/b/tests/moved.spec.ts packages/c/d/tests --maxWorkers=1'),
+    ['packages/a/b/tests/moved.spec.ts', 'packages/c/d/tests'])
+})
+
 test('three linear rounds retain community packages, importers, and active guards', t => {
   const f = fixture(t)
   const planner = f.worker('planner')
@@ -245,7 +262,11 @@ test('conflict recovery restores all stages and keeps the staged human resolutio
   assert.equal(f.git(worktree, 'show', ':1:shared.txt').split('\n')[1], 'base middle')
   assert.equal(f.git(worktree, 'show', ':2:shared.txt').split('\n')[1], 'community middle')
   assert.equal(f.git(worktree, 'show', ':3:shared.txt').split('\n')[1], 'upstream middle')
+  assert.match(f.nodeProbe(planner, 'finish', '--report', proposal.report).stderr, /staged upstream cursor/)
+  f.git(worktree, 'add', 'shared.txt')
+  assert.match(f.nodeProbe(worktree, 'finish', '--report', proposal.report).stderr, /conflict marker/i)
   put(worktree, 'shared.txt', 'first line\nhuman integrated both\nlast line\n')
+  assert.match(f.nodeProbe(worktree, 'finish', '--report', proposal.report).stderr, /unstaged changes/)
   f.git(worktree, 'add', 'shared.txt')
 
   assert.equal(f.prepare(planner, 'conflicted-again').candidate, proposal.candidate)

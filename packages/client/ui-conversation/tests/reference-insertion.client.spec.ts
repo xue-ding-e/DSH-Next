@@ -36,6 +36,18 @@ const child = (mode: 'one-shot' | 'continuable'): SessionGate['subagent'] => ({
   address: { parentSessionId: 'parent' as SessionId, childSessionId: 'child' as SessionId, mode },
 })
 
+it('separates a dropped Session from draft text and keeps one chip for repeated drops', () => {
+  const { shell } = bench()
+  const ref = '@[Research](dsh-session:InNvdXJjZSI)'
+  const dragged = { source: 'reference', ref, label: 'Research', appearance: 'session', clipboardText: ref } as const
+  shell.setDraft('Compare')
+  expect(shell.insertReferenceAtCaret(dragged)).toBe(true)
+  expect(shell.snapshot.draft).toBe(`Compare ${ref} `)
+  expect(shell.insertReferenceAtCaret(dragged)).toBe(true)
+  expect(shell.snapshot.occurrences).toHaveLength(1)
+  expect(shell.snapshot.draft).toBe(`Compare ${ref} `)
+})
+
 it('inserts references without attachments and refuses while a submission owns the draft', async () => {
   const { shell, pending } = bench()
   expect(shell.canInsertReferences()).toBe(true)

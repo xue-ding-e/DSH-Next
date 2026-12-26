@@ -67,9 +67,10 @@ it('authorizes show and close before reading renderer input and rejects malforme
   expect(() => f.invoke(DESKTOP_IPC.questionNotificationShow, null, {})).toThrow('rejected sender')
   expect(() => f.invoke(DESKTOP_IPC.questionNotificationClose, 'question-1', {})).toThrow('rejected sender')
   for (const value of [null, {}, { id: '', title: 'Question', body: '' }, { id: 'q', title: 42, body: 'text' }]) {
-    expect(() => f.invoke(DESKTOP_IPC.questionNotificationShow, value)).toThrow(TypeError)
+    const code = value?.id === '' ? 'DESKTOP_QUESTION_INVALID_ID' : 'DESKTOP_QUESTION_INVALID_NOTIFICATION'
+    expect(() => f.invoke(DESKTOP_IPC.questionNotificationShow, value)).toThrow(expect.objectContaining({ code }))
   }
-  expect(() => f.invoke(DESKTOP_IPC.questionNotificationClose, {})).toThrow(TypeError)
+  expect(() => f.invoke(DESKTOP_IPC.questionNotificationClose, {})).toThrow(expect.objectContaining({ code: 'DESKTOP_QUESTION_INVALID_ID' }))
   expect(native.notices).toEqual([])
 })
 

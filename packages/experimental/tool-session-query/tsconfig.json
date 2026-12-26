@@ -24,6 +24,9 @@
       "path": "../../core/session"
     },
     {
+      "path": "../../core/session-store"
+    },
+    {
       "path": "../../core/tools"
     },
     {
@@ -31,6 +34,9 @@
     },
     {
       "path": "../../session-query/session-query"
+    },
+    {
+      "path": "../../session-search/session-search"
     },
     {
       "path": "../../util/timeout"

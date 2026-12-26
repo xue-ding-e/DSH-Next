@@ -5,40 +5,19 @@ import type { Session, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { ImageOffloadTarget } from './projection.ts'
 
 /**
- * Count input-image occurrences still retained (not yet offloaded) across the
- * given events, in the order they would appear in a request.
- * @param session - session whose derived messages are inspected.
- * @param sourceEventSeqs - input message events in request order.
- * @returns the number of occurrences a future request would still encode.
- */
-export function retainedImageCount(session: Session, sourceEventSeqs: readonly SessionSeq[]): number {
-  let total = 0
-  for (const seq of sourceEventSeqs) {
-    // oxlint-disable-next-line typescript/no-non-null-assertion, typescript/no-deprecated
-    const event = session.eventAt(seq)!
-    if (event.type !== 'user/message' && event.type !== 'tool/result') continue
-    // oxlint-disable-next-line typescript/no-non-null-assertion -- both input node types produce a message
-    const message = session.deriveEventMessage(event)!
-    for (const block of message.content) {
-      if (block.type === 'image' && block.offloaded !== true) total += 1
-    }
-  }
-  return total
-}
-
-/**
  * Record one decision omitting the oldest retained input-image occurrences.
  * Assistant nodes carry model output and are excluded. Image indexes count
  * every occurrence, including previously offloaded ones, within each message.
  * @param session - session whose next request applies the decision.
  * @param sourceEventSeqs - input message events in the failed request's order.
- * @param count - additional retained occurrences the adapter needs omitted.
+ * @param count - requested occurrence count, or `half` for an encoded body limit.
  * @returns whether any occurrence remained to offload.
  */
-export function offloadOldestImages(session: Session, sourceEventSeqs: readonly SessionSeq[], count: number): boolean {
+export function offloadOldestImages(session: Session, sourceEventSeqs: readonly SessionSeq[], count: number | 'half'): boolean {
+  let remaining = count === 'half' ? Infinity : count
   const targets: ImageOffloadTarget[] = []
   for (const seq of sourceEventSeqs) {
-    if (count === 0) break
+    if (remaining === 0) break
     // Existing Session history read; migration deferred. Current surface nodes index the durable log.
     // oxlint-disable-next-line typescript/no-non-null-assertion, typescript/no-deprecated
     const event = session.eventAt(seq)!
@@ -49,11 +28,11 @@ export function offloadOldestImages(session: Session, sourceEventSeqs: readonly 
     let imageIndex = 0
     const visit = (blocks: readonly ContentBlock[]): void => {
       for (const block of blocks) {
-        if (count === 0) break
+        if (remaining === 0) break
         if (block.type === 'image') {
           if (block.offloaded !== true) {
             imageIndexes.push(imageIndex)
-            count -= 1
+            remaining -= 1
           }
           imageIndex += 1
         }
@@ -63,6 +42,19 @@ export function offloadOldestImages(session: Session, sourceEventSeqs: readonly 
     if (imageIndexes.length > 0) targets.push({ seq, imageIndexes })
   }
   if (targets.length === 0) return false
+  if (count === 'half') {
+    // A gateway body limit supplies no image count. Keep the newest half,
+    // rounding the number omitted up so the final occurrence can be removed.
+    let omit = Math.ceil(targets.reduce((total, target) => total + target.imageIndexes.length, 0) / 2)
+    for (const [index, target] of targets.entries()) {
+      if (omit <= target.imageIndexes.length) {
+        target.imageIndexes.length = omit
+        targets.length = index + 1
+        break
+      }
+      omit -= target.imageIndexes.length
+    }
+  }
   session.append('image/offload', { targets })
   return true
 }

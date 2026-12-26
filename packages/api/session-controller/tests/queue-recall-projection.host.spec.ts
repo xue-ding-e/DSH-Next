@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { it } from 'vitest'
-import { Session, SessionId, SessionSeq, SessionLogOffset, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { buildSessionHeader, SessionId, SessionSeq, SessionLogOffset, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { MessageId } from '@deepseek-ai/dsh-llm'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionRequestId } from '../src/types.ts'
@@ -16,7 +16,7 @@ const event = (seq: number, id = 'request-1'): SessionEvent => ({
 const empty = (): QueueRecallState => ({ ownStart: 0, recalls: [] })
 
 it('rebuilds the exact recoverable handoff from JSON after a Host restart', () => {
-  const persisted: SessionEvent = JSON.parse(JSON.stringify(event(1)))
+  const persisted = JSON.parse(JSON.stringify(event(1))) as SessionEvent
   const first = queueRecallProjection.apply(empty(), persisted)
   const restarted = queueRecallProjection.apply(empty(), persisted)
   assert.deepEqual(restarted, first)
@@ -25,7 +25,7 @@ it('rebuilds the exact recoverable handoff from JSON after a Host restart', () =
 })
 
 it('does not inherit another Session recall authority through a fork prefix', () => {
-  const state = queueRecallProjection.init(Session.create(SessionId('projection-fork')).header, SessionLogOffset(3))
+  const state = queueRecallProjection.init(buildSessionHeader(SessionId('projection-fork')), SessionLogOffset(3))
   assert.equal(queueRecallProjection.apply(state, event(2)), state)
   assert.equal(queueRecallProjection.apply(state, event(3)).recalls.length, 1)
 })

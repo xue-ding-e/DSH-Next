@@ -51,7 +51,7 @@ describe('same-session user-message replacements', () => {
 
   it('allows attachment-only edits and rejects unsupported message identities', () => {
     expect(canEditUserMessage({ ...MESSAGE, content: [{ type: 'image', attachment: IMAGE }] })).toBe(true)
-    expect(canEditUserMessage({ ...MESSAGE, source: { kind: 'runtime-context' } as never })).toBe(false)
+    expect(canEditUserMessage({ ...MESSAGE, source: { kind: 'runtime-context' } })).toBe(false)
     expect(canEditUserMessage({ ...MESSAGE, messageId: undefined as never })).toBe(false)
   })
 })

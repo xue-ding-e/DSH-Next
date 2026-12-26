@@ -1,4 +1,5 @@
 /** Workspace default directory selections; these values do not authorize execution. */
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import { stat } from 'node:fs/promises'
 import { isAbsolute, relative, sep } from 'node:path'
 import type { WorkspaceAdditionalRoot } from './types.ts'
@@ -38,19 +39,19 @@ export async function normalizeAdditionalRoots(
   // Detach before I/O: callers cannot change access while canonicalization waits.
   const candidates = roots.map(root => ({ path: root.path, access: root.access }))
   if (!fullyQualifiedWorkspacePath(primaryPath) || primaryPath.includes('\0')) {
-    throw new TypeError('Workspace primary identity must be a fully qualified path without NUL')
+    throw new HarnessError('Workspace primary identity must be a fully qualified path without NUL', 'WORKSPACE_ROOT_INVALID')
   }
   // Do not re-resolve an immutable identity or require it to exist to clear defaults.
   const primary = primaryPath
   const result: WorkspaceAdditionalRoot[] = []
   const selected: WorkspaceAdditionalRoot[] = [{ path: primary, access: 'write' }]
   for (const root of candidates) {
-    if (root.path.includes('\0')) throw new TypeError('Workspace additional root must not contain NUL')
+    if (root.path.includes('\0')) throw new HarnessError('Workspace additional root must not contain NUL', 'WORKSPACE_ROOT_INVALID')
     const path = await realpathNormalize(root.path)
-    if (!(await stat(path)).isDirectory()) throw new TypeError('Workspace additional root must be a directory')
+    if (!(await stat(path)).isDirectory()) throw new HarnessError('Workspace additional root must be a directory', 'WORKSPACE_ROOT_INVALID')
     for (const existing of selected) {
       if (existing.access !== root.access && rootsOverlap(existing.path, path)) {
-        throw new TypeError(`Workspace additional root access conflict: ${JSON.stringify(path)} and ${JSON.stringify(existing.path)}`)
+        throw new HarnessError(`Workspace additional root access conflict: ${JSON.stringify(path)} and ${JSON.stringify(existing.path)}`, 'WORKSPACE_ROOT_INVALID')
       }
     }
     if (selected.some(existing => existing.path === path)) continue

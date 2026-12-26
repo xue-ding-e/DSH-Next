@@ -5,7 +5,7 @@ import type {
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { IWorkspaces, WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionStatus, SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
-import type { SessionPendingInteraction } from '@deepseek-ai/dsh-client-ui-session/client'
+import { pending } from './pending.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { RecentSessionViews } from '../src/client/recent-views.ts'
@@ -169,7 +169,7 @@ describe('recently viewed Sessions', () => {
   it('neither counts nor evicts Sessions awaiting the user or holding an unread completion until they are read', () => {
     const ids = Array.from({ length: 13 }, (_, index) => sid(`u${index}`))
     const b = bench(ids)
-    b.setStatus(sid('u0'), { pendingInteraction: { key: 'question:1', kind: 'question', sessionId: sid('u0') } as SessionPendingInteraction })
+    b.setStatus(sid('u0'), { pendingInteraction: pending(sid('u0'), 'question') })
     b.setStatus(sid('u1'), { completionUnread: true })
     b.setStatus(sid('u2'), { completionUnread: true, completionFailed: true })
     b.visit(ids)

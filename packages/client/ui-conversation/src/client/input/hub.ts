@@ -4,6 +4,7 @@
  * catalog subscription. Saved drafts enter the model before the first lookup
  * returns; Session-scope disposal releases the shell and its resources.
  */
+import { HarnessError } from '@deepseek-ai/dsh-llm/error'
 import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
 import type { PlanProjection } from '@deepseek-ai/dsh-plan-mode/types'
 import type { GoalProjection } from '@deepseek-ai/dsh-goal/types'
@@ -12,7 +13,7 @@ import type {
   ISessions, SessionBinding, SessionFace, SessionReference, SessionSnapshot,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
-import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client'
+import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import { formatFileMention } from '@deepseek-ai/dsh-file-reference/grammar'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
@@ -25,28 +26,10 @@ import type {
 import type { ComposerKeyboard } from '../contract/draft-editor.ts'
 import type { ComposerBlocks } from '../contract/composer-blocks.ts'
 import type { InputSubmitMode } from '../contract/composer-submission.ts'
-import type { PopupDismissFace } from './facade.ts'
+import type { CommandPopup } from '@deepseek-ai/dsh-client-commands/client'
 import { SessionInputShell } from './facade.ts'
 import { reportMessageSubmission } from './submission-analytics.ts'
 import { readConversationDraft } from '../stores.ts'
-
-declare module '@deepseek-ai/dsh-api-session-controller/client' {
-  interface SessionReferenceSourceMap {
-    /** Exact Session generation retained until a queue-recall draft is restored. */
-    conversationRecall: unknown
-  }
-}
-
-/** Structural command face for per-session popup resolution. */
-interface CommandFace {
-  popupFor(actx: Context): PopupDismissFace
-}
-
-/** Optional input-trigger service resolved without importing its implementation. */
-interface InputTriggerServiceFace {
-  /** @param actx - Session scope. @returns that Session's trigger provider. */
-  sessionOf(actx: Context): InputTriggerController
-}
 
 /** Attachment-send face resolved lazily to keep hub/service construction acyclic. */
 interface ConversationAttachmentFace {
@@ -72,6 +55,8 @@ interface ConversationAttachmentFace {
 
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
   interface SessionReferenceSourceMap {
+    /** Exact Session generation retained until a queue-recall draft is restored. */
+    conversationRecall: unknown
     /** A Session whose composer draft holds attachments, kept without its event connection. */
     draft: unknown
   }
@@ -199,14 +184,14 @@ export class InputHub implements SessionInputResolver {
       quoteRemoveLabel: () => this.t('quote.remove'),
       droppedFileUnavailable: () => this.t('input.dropFileUnavailable'),
       resolveDroppedFile: async (source, signal) => {
-        if (session.getSnapshot().blank) throw new Error('A file reference requires an active Session')
-        const remote = this.rootCtx.get('remote.fileReferences') as ClientRemote['fileReferences'] | undefined
-        if (remote === undefined) throw new Error('File reference lookup is unavailable')
+        if (session.getSnapshot().blank) throw new HarnessError('A file reference requires an active Session', 'FILE_REFERENCE_NO_SESSION')
+        const remote = this.rootCtx.get('remote:fileReferences')
+        if (remote === undefined) throw new HarnessError('File reference lookup is unavailable', 'FILE_REFERENCE_UNAVAILABLE')
         const result = await remote.resolveDrop(session.sessionId, source.sessionId, source.path, source.kind, signal)
-        if (!result.ok) throw new Error(result.error.message)
+        if (!result.ok) throw result.error
         const candidate = result.value
         const mention = formatFileMention(candidate, false)
-        if (mention === undefined) throw new Error('The selected path cannot be represented as a reference')
+        if (mention === undefined) throw new HarnessError('The selected path cannot be represented as a reference', 'FILE_REFERENCE_INVALID')
         const name = candidate.path.split('/').filter(Boolean).at(-1) ?? candidate.path
         const directory = candidate.kind === 'directory'
         return {
@@ -422,14 +407,8 @@ export class InputHub implements SessionInputResolver {
   }
 
   /**
-   * Submit every still-pending queued message through QueueDock Steer, in FIFO
-   * request order — the same operation as the queue dock's per-row button.
-   * An Agent stopping before a command (`session/steer-unavailable`) or a row already
-   * claimed by the agent (`session/queue-item-not-found`) converges silently, while a
-   * genuine failure surfaces as one composer notice. Repeated triggers
-   * (e.g. two rapid empty-draft chords) rely on that `session/queue-item-not-found`
-   * convergence: the snapshot may still list a row the host already steered,
-   * and the duplicate Steer is a silent no-op.
+   * Submit pending rows in FIFO order. An Agent may stop or claim a row before its request arrives,
+   * including during a repeated gesture. Ignore those two outcomes and report other failures once.
    * @param session - the addressed host session.
    * @param shell - the resident shell (notice outlet).
    */
@@ -448,14 +427,13 @@ export class InputHub implements SessionInputResolver {
 
   private controller(actx: Context): InputTriggerController | undefined {
     if (this.sessions().sessionOf(actx) === undefined) return undefined
-    const inputTriggers = this.rootCtx.get('inputTriggers') as InputTriggerServiceFace | undefined
+    const inputTriggers = this.rootCtx.get('inputTriggers')
     return inputTriggers?.sessionOf(actx)
   }
 
-  private popup(actx: Context): PopupDismissFace | undefined {
+  private popup(actx: Context): CommandPopup | undefined {
     if (this.sessions().sessionOf(actx) === undefined) return undefined
-    const command = this.rootCtx.get('commandUi') as CommandFace | undefined
-    return command?.popupFor(actx)
+    return this.rootCtx.get('commandUi')?.popupFor(actx)
   }
 
   private sessions(): ISessions {

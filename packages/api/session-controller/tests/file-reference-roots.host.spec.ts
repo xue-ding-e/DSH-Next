@@ -98,7 +98,7 @@ it.each(['mode', 'target-mode', 'selection', 'same-id', 'disk-root', 'disk-subdi
     }
     if (change === 'same-id') {
       await h.handle.dispose()
-      await h.ctx.agents.create({ sessionId: h.agent.id, meta: { cwd: h.primary }, seed: h.agent.session.snapshotEvents() })
+      await h.ctx.agents.resume({ resumeSessionId: h.agent.id })
     }
     if (change === 'fs-provider') {
       await h.fsFiber.dispose()

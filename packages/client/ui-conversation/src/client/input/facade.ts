@@ -1,14 +1,11 @@
 /**
- * SessionInput shell: owns the per-session Lexical editor (text + chip
- * truth) and the pure SubmitMachine (phase/claim/attempt), and choreographs
- * everything between them — projections and InputState publication, the
- * scoped-event application verbs, the submit transaction plumbing
- * (adjudicate via the session's InputTriggerController; claim.submit; default
- * sink), the notice channel, and the draft persistence mirror.
- * Package-private; the hub alone constructs it and wires the scoped event
- * listeners onto it.
+ * Coordinates the Session's Lexical editor, submit state and draft persistence. The input hub owns
+ * construction and scoped event wiring.
+ * @see [Shell and standard props](../../../README.md#shell-and-standard-props)
  */
+import { HarnessError } from '@deepseek-ai/dsh-llm/error'
 import type { Context } from '@deepseek-ai/cordis'
+import type { CommandPopup } from '@deepseek-ai/dsh-client-commands/client'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { SessionEventLikeEntry, SessionEventSource, SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionSeq } from '@deepseek-ai/dsh-session/types'
@@ -16,7 +13,7 @@ import {
   createSnapshotStore, type ObservableSnapshot, type SnapshotStore,
 } from '@deepseek-ai/dsh-client-store'
 import type { LexicalEditor } from 'lexical'
-import { $getRoot, $getSelection, $setSelection } from 'lexical'
+import { $getRoot } from 'lexical'
 import type { QuoteSummary } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { parseSessionReferenceText } from '@deepseek-ai/dsh-session-reference/uri'
 import type {
@@ -36,11 +33,6 @@ import { resolveDraftInput, snapshotDraft } from '../draft.ts'
 import { DraftEditorRuntime } from './editor/runtime.ts'
 import type { EditorProjection } from './editor/projection.ts'
 
-/** Popup face the shell needs (dismissal only; typed structurally to avoid a value import). */
-export interface PopupDismissFace {
-  dismiss(): void
-}
-
 /**
  * Construction dependencies of one input model. Trigger and popup callbacks
  * resolve the currently available Session-scoped services on demand. InputHub
@@ -56,7 +48,7 @@ export interface SessionInputDeps {
   /** Enter adjudication face resolver; absent/undefined answer = every '/' line falls to the default sink. */
   inputTriggers?: (() => InputTriggerController | undefined) | undefined
   /** PopupSelect shell face resolver (dismissal on submit lock / escape). */
-  popup?: (() => PopupDismissFace | undefined) | undefined
+  popup?: (() => CommandPopup | undefined) | undefined
   /** Agent Inbox projection; its next-turn list is overlaid onto InputState.queue. */
   inbox?: ObservableSnapshot<InboxState | undefined> | undefined
   /** Loaded Session event window whose human prompts the arrow keys recall; absent = no recall. */
@@ -494,6 +486,9 @@ export class SessionInputShell implements SessionInput {
         this.focus()
         return true
       }
+      const inserted = this.draftEditor.insertFileReferences([reference], this.caretSpan().end)
+      if (inserted) this.focus()
+      return inserted
     }
     const selection = this.caretSpan()
     const applied = this.insertReference(reference, { start: selection.end, end: selection.end, draftRev: this.rev })
@@ -514,10 +509,10 @@ export class SessionInputShell implements SessionInput {
       const reference = await this.deps.resolveDroppedFile(source, signal)
       if (signal.aborted || this.disposed) return
       if (!this.canInsertReferences() || !this.editor.isEditable() || span.draftRev !== this.rev) {
-        throw new Error('Draft changed before the file reference was resolved')
+        throw new HarnessError('Draft changed before the file reference was resolved', 'FILE_REFERENCE_STALE')
       }
       if (this.snapshot.occurrences.some(item => item.source === reference.source && item.ref === reference.ref)) return
-      if (!this.insertReference(reference, span)) throw new Error('The draft did not accept the file reference')
+      if (!this.insertReference(reference, span)) throw new HarnessError('The draft did not accept the file reference', 'FILE_REFERENCE_NOT_INSERTED')
       this.focus()
     } catch (error) {
       if (!signal.aborted && !this.disposed) this.notify('error', this.deps.droppedFileUnavailable?.()
@@ -859,20 +854,12 @@ export class SessionInputShell implements SessionInput {
     this.notices.set({ level, text, seq: this.noticeSeq })
   }
 
-  /** Return keyboard focus to the composer at its committed editor selection. */
+  /**
+   * Return the keyboard to the composer with the caret its editor last held;
+   * a bare DOM focus on the contenteditable would land the caret at the start instead.
+   */
   focus(): void {
-    const root = this.editor.getRootElement()
-    if (root === null) return
-    if (root.ownerDocument.activeElement === root) {
-      this.editor.focus()
-      return
-    }
-    const selection = this.editor.getEditorState().read(() => $getSelection()?.clone())
-    root.focus({ preventScroll: true })
-    this.editor.update(() => {
-      if (selection !== undefined) $setSelection(selection)
-      this.editor.focus()
-    }, { discrete: true })
+    this.draftEditor.focus()
   }
 
   // ---- wiring-layer extras (not on the frozen SessionInput face) ----

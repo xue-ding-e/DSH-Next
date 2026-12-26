@@ -1,0 +1,24 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib/types",
+    "tsBuildInfoFile": "lib/tsconfig.host.tsbuildinfo"
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../../../vendor/cordis"
+    },
+    { "path": "../../core/session" },
+    { "path": "../../api/remote-access/tsconfig.host.json" },
+    {
+      "path": "../../core/agent"
+    },
+    {
+      "path": "../../typert/protocol"
+    }
+  ]
+}

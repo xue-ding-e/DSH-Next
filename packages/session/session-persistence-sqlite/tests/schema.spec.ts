@@ -862,6 +862,27 @@ describe('upgrade steps', () => {
     expect(() => { cold.apply(incomplete, options) }).toThrow('schema version 2 is stored without the event-row tables')
   })
 
+  it('upgrades a populated v3 database once and keeps earlier events immutable without replacement metadata', () => {
+    const db = database(3)
+    db.exec(sql.text('schema/v3'))
+    db.prepare('INSERT INTO segments (segment_uuid, parent_id, base_seq) VALUES (?, ?, ?)').run('v3-base', null, 0)
+    db.prepare('INSERT INTO sessions (session_id, header, head_segment_id, inherited_count) VALUES (?, ?, ?, ?)')
+      .run('v3-root', JSON.stringify(header('v3-root')), 1, 0)
+    const existing = user(0, 'before replacement metadata', { surfaceOp: 'append' })
+    const payload = JSON.stringify(existing.data)
+    db.prepare('INSERT INTO events (segment_id, seq, type, time, surface_op, codec, data) VALUES (1, 0, ?, ?, ?, ?, ?)')
+      .run(existing.type, existing.time, 'append', EVENT_CODEC_JSON, payload)
+    const onStep = vi.fn<MigrationOptions['onStep']>()
+    prepareSchema(db, { ...options, onStep })
+    prepareSchema(db, { ...options, onStep })
+
+    expect(onStep).toHaveBeenCalledOnce()
+    expect(stored(db)).toBe(SCHEMA_VERSION)
+    expect(db.prepare('SELECT type, seq, data, conversation_op FROM session_events').all())
+      .toEqual([{ type: existing.type, seq: 0, data: payload, conversation_op: null }])
+    expect(() => { db.exec("UPDATE events SET conversation_op = '{}' WHERE seq = 0") }).toThrow(/append-only/)
+  })
+
   it('applies each step from the stored version in order and stamps the version it reaches', () => {
     const db = database(0), seen: number[] = []
     prepareSchema(db, options, [step(1, seen), step(0, seen), step(2, seen), step(3, seen)])

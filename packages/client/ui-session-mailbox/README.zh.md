@@ -16,7 +16,7 @@ kind: "package-reference"
 - [显式交互](#mailbox-usage)
 - [限制](#mailbox-implementation)
 
-本文参考说明 Web 对话标题栏的信箱入口。它装配生成的[信箱 Remote 贡献](../../api/session-mailbox-controller/README.zh.md)，复用当前 Host 的 Session 列表，并在共享 modal 组件中将不可信消息渲染为文本节点。
+Web 对话标题栏的信箱入口位于智能体预设标签之前。它装配生成的[信箱 Remote 贡献](../../api/session-mailbox-controller/README.zh.md)，复用当前 Host 的 Session 列表，并在共享 modal 组件中将不可信消息渲染为文本节点。
 
 <a id="mailbox-usage"></a>
 ## 显式交互

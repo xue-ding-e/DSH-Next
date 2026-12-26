@@ -1,5 +1,6 @@
 /** Sidebar section headings, custom groups, and the global pinned conversation projection. */
-import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useId, useMemo, useRef, useState } from 'react'
+import type { ChangeEvent, DragEvent, FocusEvent, KeyboardEvent, ReactNode } from 'react'
 import clsx from 'clsx'
 import {
   Button, IconChevronDownOutlineRegular, IconEllipsisOutlineRegular, IconNewChatOutlineRegular,
@@ -15,6 +16,16 @@ import css from './SidebarSections.module.css'
 export type SidebarSectionsProps = SidebarSessionProps & Pick<WorkspaceBrowserProps,
   'wide' | 'useStore' | 'actions' | 'startSession' | 'requestSidebarSection'
   | 'useSidebarSectionRequest' | 'closeSidebarSectionRequest' | 'requestSearch' | 'useRemoteAccess'>
+
+function allowSessionDrop(event: DragEvent<HTMLDivElement>): void {
+  if (!isSidebarSessionDrag(event)) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = 'move'
+}
+
+function selectName(event: FocusEvent<HTMLInputElement>): void {
+  event.currentTarget.select()
+}
 
 /**
  * Render a collapsible heading and its content in the same scrolling list.
@@ -40,6 +51,19 @@ export function SidebarSectionFrame({ title, sectionId, expanded, onToggle, onNe
   const [menuOpen, setMenuOpen] = useState(false)
   const list = props.useSessions(state => state)
   const canStartSession = props.useRemoteAccess('session/create')
+  const closeMenu = useCallback((): void => { setMenuOpen(false) }, [])
+  const toggleMenu = useCallback((): void => { setMenuOpen(value => !value) }, [])
+  const selectItem = useCallback((id: string): void => {
+    onMenuSelect?.(id)
+    closeMenu()
+  }, [closeMenu, onMenuSelect])
+  const appendDrop = useCallback((event: DragEvent<HTMLDivElement>): void => {
+    if (onAppend === undefined || !isSidebarSessionDrag(event)) return
+    event.preventDefault()
+    event.stopPropagation()
+    const dropped = sidebarSessionDrop(event, list)
+    if (dropped !== undefined && (sectionId !== 'pinned' || dropped.source === 'pinned')) onAppend(dropped.sessionId)
+  }, [list, onAppend, sectionId])
   return <section className={clsx(css.section, !expanded && css.collapsed)} aria-labelledby={headingId}
     data-sidebar-section={sectionId} data-sidebar-recent={sectionId === 'recent' ? '' : undefined}>
     <div className={css.header} data-sidebar-section-header="">
@@ -49,12 +73,12 @@ export function SidebarSectionFrame({ title, sectionId, expanded, onToggle, onNe
         <IconChevronDownOutlineRegular className={css.chevron} size={12} />
       </button>
       <span className={css.headerActions}>
-        {menuItems.length > 0 && <Menu open={menuOpen} onClose={() => { setMenuOpen(false) }} portal autoFocus
+        {menuItems.length > 0 && <Menu open={menuOpen} onClose={closeMenu} portal autoFocus
           items={menuItems} selectedIds={selectedIds} listClassName={css.menu} align="end"
-          onSelect={(id) => { onMenuSelect?.(id); setMenuOpen(false) }}
+          onSelect={selectItem}
           anchor={<Tooltip label={props.t('sidebar.section.actions', { name: title })} side="bottom" portal>
             <button type="button" className={css.iconButton} aria-label={props.t('sidebar.section.actions', { name: title })}
-              aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => { setMenuOpen(value => !value) }}>
+              aria-haspopup="menu" aria-expanded={menuOpen} onClick={toggleMenu}>
               <IconEllipsisOutlineRegular size={16} />
             </button>
           </Tooltip>} />}
@@ -67,18 +91,8 @@ export function SidebarSectionFrame({ title, sectionId, expanded, onToggle, onNe
       </span>
     </div>
     <div id={bodyId} className={css.body} aria-hidden={!expanded}
-      onDragOver={onAppend === undefined ? undefined : (event) => {
-        if (!isSidebarSessionDrag(event)) return
-        event.preventDefault()
-        event.dataTransfer.dropEffect = 'move'
-      }}
-      onDrop={onAppend === undefined ? undefined : (event) => {
-        if (!isSidebarSessionDrag(event)) return
-        event.preventDefault()
-        event.stopPropagation()
-        const dropped = sidebarSessionDrop(event, list)
-        if (dropped !== undefined && (sectionId !== 'pinned' || dropped.source === 'pinned')) onAppend(dropped.sessionId)
-      }}>
+      onDragOver={onAppend === undefined ? undefined : allowSessionDrop}
+      onDrop={onAppend === undefined ? undefined : appendDrop}>
       <div className={css.bodyClip}>{children}</div>
     </div>
   </section>
@@ -100,14 +114,63 @@ export function PinnedSessions(props: SidebarSectionsProps) {
   const pinned = props.useWorkspaces(state => state.pinnedSessionIds)
   const organization = props.useStore(sidebarOrganizationOf)
   const groups = useMemo(() => deriveSidebarGroups(list, archived, pinned, organization), [list, archived, pinned, organization])
+  const { actions } = props
+  const toggle = useCallback((): void => {
+    actions.setPinnedCollapsed(!organization.pinnedCollapsed)
+  }, [actions, organization.pinnedCollapsed])
+  const move = useCallback((sessionId: SessionId, beforeId?: SessionId): void => {
+    actions.setSidebarPinnedOrder(reordered(groups.pinned, sessionId, beforeId))
+  }, [actions, groups.pinned])
   if (!props.wide || groups.pinned.length === 0) return null
-  const move = (sessionId: SessionId, beforeId?: SessionId): void => {
-    props.actions.setSidebarPinnedOrder(reordered(groups.pinned, sessionId, beforeId))
-  }
   return <SidebarSectionFrame {...props} title={props.t('section.pinned')} sectionId="pinned"
-    expanded={!organization.pinnedCollapsed} onToggle={() => { props.actions.setPinnedCollapsed(!organization.pinnedCollapsed) }}
+    expanded={!organization.pinnedCollapsed} onToggle={toggle}
     onAppend={move}>
     <SidebarSessionRows {...props} sessionIds={groups.pinned} source="pinned" onMove={move} />
+  </SidebarSectionFrame>
+}
+
+/** One keyed section owns the callbacks bound to its identity and current neighbors. */
+function CustomSection({ section, sessionIds, canCreate, previousId, downBeforeId, last, onRename, onDelete,
+  ...props }: SidebarSectionsProps & {
+    section: SidebarSection
+    sessionIds: readonly SessionId[]
+    canCreate: boolean
+    previousId: string | undefined
+    downBeforeId: string | undefined
+    last: boolean
+    onRename: (section: SidebarSection) => void
+    onDelete: (section: SidebarSection) => void
+  }) {
+  const { actions, startSession } = props
+  const move = useCallback((sessionId: SessionId, beforeId?: SessionId): void => {
+    actions.moveSessionToSidebarSection(sessionId, section.id, beforeId)
+  }, [actions, section.id])
+  const toggle = useCallback((): void => {
+    actions.setSidebarSectionCollapsed(section.id, !section.collapsed)
+  }, [actions, section.collapsed, section.id])
+  const create = useCallback((): void => {
+    startSession(undefined, { beforeOpen: (sessionId) => { actions.moveSessionToSidebarSection(sessionId, section.id) } })
+  }, [actions, section.id, startSession])
+  const selectItem = useCallback((id: string): void => {
+    if (id === 'rename') onRename(section)
+    else if (id === 'delete') onDelete(section)
+    else if (id === 'up') actions.insertSidebarSectionBefore(section.id, previousId)
+    else if (id === 'down') actions.insertSidebarSectionBefore(section.id, downBeforeId)
+  }, [actions, downBeforeId, onDelete, onRename, previousId, section])
+  return <SidebarSectionFrame {...props} title={section.title} sectionId={section.id}
+    expanded={!section.collapsed} onToggle={toggle} onAppend={move} onNew={canCreate ? create : undefined}
+    menuItems={[
+      { id: 'rename', label: props.t('sidebar.section.rename') },
+      { id: 'up', label: props.t('sidebar.section.moveUp'), disabled: previousId === undefined },
+      { id: 'down', label: props.t('sidebar.section.moveDown'), disabled: last },
+      { type: 'separator', id: 'delete-divider' },
+      { id: 'delete', label: props.t('sidebar.section.delete'), danger: true },
+    ]}
+    onMenuSelect={selectItem}>
+    <div className={css.dropArea}>
+      {sessionIds.length === 0 ? <p className={css.empty}>{props.t('sidebar.section.empty')}</p>
+        : <SidebarSessionRows {...props} sessionIds={sessionIds} source={section.id} onMove={move} />}
+    </div>
   </SidebarSectionFrame>
 }
 
@@ -121,53 +184,35 @@ export function SidebarCustomSections(props: SidebarSectionsProps) {
   const [editing, setEditing] = useState<SidebarSection | null>(null)
   const [deleting, setDeleting] = useState<SidebarSection | null>(null)
   const canCreate = props.useWorkspaces(state => state.phase === 'ready' && state.items.length > 0)
+  const { actions } = props
+  const closeRename = useCallback((): void => { setEditing(null) }, [])
+  const closeDelete = useCallback((): void => { setDeleting(null) }, [])
+  const renameSection = useCallback((title: string): void => {
+    if (editing === null) return
+    actions.renameSidebarSection(editing.id, title)
+    closeRename()
+  }, [actions, closeRename, editing])
+  const deleteSection = useCallback((): void => {
+    if (deleting === null) return
+    actions.deleteSidebarSection(deleting.id)
+    closeDelete()
+  }, [actions, closeDelete, deleting])
   if (!props.wide) return null
   return <>
-    {groups.sections.map(({ section, sessionIds }, index) => {
-      const move = (sessionId: SessionId, beforeId?: SessionId): void => {
-        props.actions.moveSessionToSidebarSection(sessionId, section.id, beforeId)
-      }
-      return <SidebarSectionFrame key={section.id} {...props} title={section.title} sectionId={section.id}
-        expanded={!section.collapsed} onToggle={() => { props.actions.setSidebarSectionCollapsed(section.id, !section.collapsed) }}
-        onAppend={move} onNew={!canCreate ? undefined : () => {
-          props.startSession(undefined, { beforeOpen: (sessionId) => {
-            props.actions.moveSessionToSidebarSection(sessionId, section.id)
-          } })
-        }}
-        menuItems={[
-          { id: 'rename', label: props.t('sidebar.section.rename') },
-          { id: 'up', label: props.t('sidebar.section.moveUp'), disabled: index === 0 },
-          { id: 'down', label: props.t('sidebar.section.moveDown'), disabled: index === groups.sections.length - 1 },
-          { type: 'separator', id: 'delete-divider' },
-          { id: 'delete', label: props.t('sidebar.section.delete'), danger: true },
-        ]}
-        onMenuSelect={(id) => {
-          if (id === 'rename') setEditing(section)
-          else if (id === 'delete') setDeleting(section)
-          else if (id === 'up') props.actions.insertSidebarSectionBefore(section.id, groups.sections[index - 1]?.section.id)
-          else if (id === 'down') props.actions.insertSidebarSectionBefore(section.id, groups.sections[index + 2]?.section.id)
-        }}>
-        <div className={css.dropArea}>
-          {sessionIds.length === 0 ? <p className={css.empty}>{props.t('sidebar.section.empty')}</p>
-            : <SidebarSessionRows {...props} sessionIds={sessionIds} source={section.id} onMove={move} />}
-        </div>
-      </SidebarSectionFrame>
-    })}
+    {groups.sections.map(({ section, sessionIds }, index) => (
+      <CustomSection key={section.id} {...props} section={section} sessionIds={sessionIds} canCreate={canCreate}
+        previousId={groups.sections[index - 1]?.section.id} downBeforeId={groups.sections[index + 2]?.section.id}
+        last={index === groups.sections.length - 1} onRename={setEditing} onDelete={setDeleting} />
+    ))}
     {editing !== null && <SidebarSectionNameDialog key={editing.id} t={props.t}
       title={props.t('sidebar.section.rename')} initialTitle={editing.title}
       existingNames={organization.sections.filter(section => section.id !== editing.id).map(section => section.title)}
-      onClose={() => { setEditing(null) }} onSave={(title) => {
-        props.actions.renameSidebarSection(editing.id, title)
-        setEditing(null)
-      }} />}
+      onClose={closeRename} onSave={renameSection} />}
     {deleting !== null && <Modal open title={props.t('sidebar.section.delete')} closeLabel={props.t('close')}
       description={props.t('sidebar.section.deleteDescription', { name: deleting.title })}
-      onClose={() => { setDeleting(null) }} footer={<>
-        <Button variant="outline" onClick={() => { setDeleting(null) }}>{props.t('cancel')}</Button>
-        <Button variant="primary" onClick={() => {
-          props.actions.deleteSidebarSection(deleting.id)
-          setDeleting(null)
-        }}>{props.t('sidebar.section.delete')}</Button>
+      onClose={closeDelete} footer={<>
+        <Button variant="outline" onClick={closeDelete}>{props.t('cancel')}</Button>
+        <Button variant="primary" onClick={deleteSection}>{props.t('sidebar.section.delete')}</Button>
       </>} />}
   </>
 }
@@ -186,19 +231,26 @@ export function SidebarSectionNameDialog({ title, initialTitle = '', existingNam
   const trimmed = draft.trim()
   const duplicate = existingNames.some(name => name.trim().toLocaleLowerCase() === trimmed.toLocaleLowerCase())
   const blocked = trimmed === '' || duplicate
-  const save = (): void => { if (!blocked) onSave(trimmed) }
+  const save = useCallback((): void => {
+    if (!blocked) onSave(trimmed)
+  }, [blocked, onSave, trimmed])
+  const changeDraft = useCallback((event: ChangeEvent<HTMLInputElement>): void => {
+    setDraft(event.currentTarget.value)
+  }, [])
+  const startComposition = useCallback((): void => { composing.current = true }, [])
+  const endComposition = useCallback((): void => { composing.current = false }, [])
+  const handleKeyDown = useCallback((event: KeyboardEvent<HTMLInputElement>): void => {
+    if (event.key !== 'Enter' || composing.current || event.nativeEvent.isComposing) return
+    event.preventDefault()
+    save()
+  }, [save])
   return <Modal open title={title} closeLabel={t('close')} onClose={onClose} footer={<>
     <Button variant="outline" onClick={onClose}>{t('cancel')}</Button>
     <Button variant="primary" disabled={blocked} onClick={save}>{t('save')}</Button>
   </>}>
     <Input className={css.sectionInput ?? ''} data-modal-autofocus aria-label={t('sidebar.section.name')}
-      value={draft} onFocus={(event) => { event.currentTarget.select() }} onChange={(event) => { setDraft(event.currentTarget.value) }}
-      onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
-      onKeyDown={(event) => {
-        if (event.key !== 'Enter' || composing.current || event.nativeEvent.isComposing) return
-        event.preventDefault()
-        save()
-      }} />
+      value={draft} onFocus={selectName} onChange={changeDraft}
+      onCompositionStart={startComposition} onCompositionEnd={endComposition} onKeyDown={handleKeyDown} />
     {duplicate && <p className={css.dialogError} role="alert">{t('sidebar.section.duplicate')}</p>}
   </Modal>
 }

@@ -36,13 +36,13 @@
       "path": "../ui-conversation/tsconfig.client.json"
     },
     {
-      "path": "../ui-tool"
+      "path": "../ui-tool/tsconfig.client.json"
     },
     {
       "path": "../ui-primitives"
     },
     {
-      "path": "../ui-input-trigger"
+      "path": "../input-trigger"
     },
     {
       "path": "../ui-slots"
@@ -52,6 +52,9 @@
     },
     {
       "path": "../../util/workspace-path"
+    },
+    {
+      "path": "../../session/working-directory"
     }
   ]
 }

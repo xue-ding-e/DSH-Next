@@ -39,7 +39,7 @@ Each decision appends one `image/offload` event identifying the selected occurre
 
 ### Failures and recovery
 
-The plugin acts on two failure codes. For `IMAGE_OFFLOAD_REQUIRED` failures that carry `offloadImages` it walks the surface in model request order, skips assistant nodes and images already marked, and marks exactly that many occurrences. For `REQUEST_TOO_LARGE` — a gateway rejecting the encoded body before the model sees it — it counts the retained image occurrences and sheds the oldest half, because the token meter prices images far below the bytes they encode and a halving schedule converges in a few rounds instead of spending one attempt per image. The same recovery applies on `compaction/summary-error`, where the summarizer replays the history and meets the same cap. When nothing remains to shed, the plugin delegates on the waterfall, so downstream recovery or the ordinary turn error applies. Each retry spends no provider retry budget and logs no `llm/retry` event. Cancellation before recording a selection delegates without adding an `image/offload` event; cancellation after a committed selection stops retry but preserves the omission.
+On `agent/request-finish` and `compaction/summary-error`, the plugin omits the oldest retained input images in request order. For `IMAGE_OFFLOAD_REQUIRED` it uses the reported `offloadImages` count. For `REQUEST_TOO_LARGE` it omits half the remaining occurrences, rounded up, because a gateway can reject the encoded body even when the model has token capacity. It skips assistant nodes and previously offloaded images. With nothing left to omit, it delegates to the next listener. Recovery spends no provider retry budget and adds no `llm/retry` event. Cancellation stops retries and preserves committed omissions.
 
 -----
 
@@ -62,7 +62,6 @@ The pure projection rejects invalid or repeated image references before Session 
 <a id="further-exploration"></a>
 ## Further Exploration
 
-- [Dedicated image-offload events](../../../.agents/notes/implemented/architecture/2026-09-10-image-offload-events.md) — durable selections, ownership, and rejected alternatives.
 - [compaction seam](../compaction/README.md) — the neighboring summary and text-pruning operations.
 - [compaction-tool-result-pruner](../compaction-tool-result-pruner/README.md) — the sibling executor that trims tool outputs while preserving image selections.
 - [dsh-llm](../../llm/llm/README.md) — `ImageBlock.offloaded`, `IMAGE_OFFLOAD_REQUIRED`, and the placeholder projection.
@@ -101,7 +100,7 @@ A selection turns earlier images into placeholder text, so provider cache reuse 
 <details>
 <summary>Working context for maintainers — click to expand</summary>
 
-This Dev Note is non-authoritative working context: notes for maintainers and open questions. Shipped behavior and accepted rationale live in the sections above, the package code, and the linked Agent Notes.
+This Dev Note is non-authoritative working context: notes for maintainers and open questions. Shipped behavior and accepted rationale live in the sections above and the package code.
 
 - The route-local byte checks that produce `IMAGE_OFFLOAD_REQUIRED` are provisional: once the provider reports uncacheable images itself, the adapters map that report to a count and this executor stays as it is.
 

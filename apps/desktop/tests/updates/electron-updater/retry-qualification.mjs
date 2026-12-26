@@ -25,7 +25,8 @@ export async function qualifyWindowsUpdaterRetry(directory, run, packaged) {
   const installedVersion = packaged?.version ?? INSTALLED_VERSION
   const channel = packaged?.channel ?? 'rc'
   const nextMajor = Number(installedVersion.split('.')[0]) + 1
-  const updateVersion = packaged ? nextMajor + '.0.0' + (channel === 'latest' ? '' : '-' + channel + '.1') : UPDATE_VERSION
+  const suffix = channel === 'latest' ? '' : '-' + channel + '.1'
+  const updateVersion = packaged ? nextMajor + '.0.0' + suffix : UPDATE_VERSION
   const installer = '/dsh-next-' + updateVersion + '-win-x64-unsigned.exe'
   const manifest = Buffer.from(JSON.stringify({
     version: updateVersion,

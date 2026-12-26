@@ -1,4 +1,5 @@
 /** Browser-local identity of an unfinished recall; message text and attachment bytes stay with their owners. */
+import { HarnessError } from '@deepseek-ai/dsh-llm/error'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { MessageId } from '@deepseek-ai/dsh-llm/types'
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
@@ -33,7 +34,7 @@ export class RecallJournal {
       || !('itemId' in value) || typeof value.itemId !== 'string' || value.itemId === ''
       || !('requestId' in value) || typeof value.requestId !== 'string' || value.requestId === ''
       || key !== `${prefix}${encodeURIComponent(value.requestId)}`) {
-      throw new Error('Unfinished queue recall identity is invalid')
+      throw new HarnessError('Unfinished queue recall identity is invalid', 'QUEUE_RECALL_INVALID_IDENTITY')
     }
     return { itemId: value.itemId as MessageId, requestId: value.requestId as SessionRequestId }
   }

@@ -12,7 +12,7 @@ import type { RootApprovalPreview, RootApprovalReceipt, SessionDirectoryState, S
 const PREVIEW_LIFETIME_MS = 60_000
 
 /** A refused confirmation, safe for the owner-facing controller to explain. */
-export class RootApprovalError extends Error {
+export class RootApprovalError extends /* plain-error: The controller maps refusals to Remote errors. */ Error {
   constructor(message: string) {
     super(message)
     this.name = 'RootApprovalError'

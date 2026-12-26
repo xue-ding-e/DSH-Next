@@ -21,8 +21,7 @@ const PROMPT = 'Using ONE run_code program: run bash `echo CODE_ROUND_OK`, then 
   + 'catching its error in the program. Use `inspect(...)` to display an object with both outcomes. Then reply DONE and stop.'
 
 const VARIANTS = [
-  { executionMode: 'per-call', dir: 'ptc-round', fixture: 'session.v3.jsonl' },
-  { executionMode: 'persistent-in-memory', dir: 'ptc-round-scoped', fixture: 'session.v4.jsonl' },
+  { executionMode: 'scoped-repl', dir: 'ptc-round-scoped', fixture: 'session.v4.jsonl' },
 ] as const
 
 describe.each(VARIANTS)('web e2e: PTC mode round renders nested sub-calls ($executionMode)', ({ executionMode, dir, fixture }) => {
@@ -43,8 +42,6 @@ describe.each(VARIANTS)('web e2e: PTC mode round renders nested sub-calls ($exec
   beforeAll(async () => {
     scaffold = await launchWebScaffold({
       agentPresets: { default: 'ptc' },
-      // per-call programs are async function bodies; persistent-in-memory programs are scoped REPL statements.
-      ptcExecutionMode: executionMode,
       compareReplaySession: true,
       ...(MODE === 'record' ? {} : { replayFixture: FIXTURE, paceMs: 15 }),
     })
@@ -193,7 +190,7 @@ describe.each(VARIANTS)('web e2e: PTC mode round renders nested sub-calls ($exec
     await expandOwningTurnProcess(page, program)
     const nest = program.locator('[data-subcalls]')
     expect(await nest.count()).toBe(0)
-    await program.getByRole('button', { name: 'Run bash echo and catch missing file read 2 tool calls', exact: true }).click()
+    await program.getByRole('button', { name: 'Tool call ×2 Run bash echo and catch missing file read', exact: true }).click()
     await program.locator('[data-variant="code"]').getByRole('button', { name: 'Source code', exact: true }).waitFor()
     await nest.waitFor({ timeout: 10_000 })
     expect(await nest.locator('[data-sample="bash"]').count()).toBeGreaterThanOrEqual(1)
@@ -216,12 +213,13 @@ describe.each(VARIANTS)('web e2e: PTC mode round renders nested sub-calls ($exec
       expect(await frame.getAttribute('data-rightbar-collapsed')).toBe('true')
       await expandOwningTurnProcess(page, page.locator('[data-program-call]').first())
       await expandProgramCalls(page)
-      const row = nest.locator('[data-sample="bash"]').first()
-      await expect.poll(() => row.getAttribute('data-state')).toBe('ok')
+      const call = nest.locator('[data-sample="bash"]').first()
+      const row = call.locator('[data-disclosure-row]')
+      await expect.poll(() => call.getAttribute('data-state')).toBe('ok')
       await expect.poll(() => row.getAttribute('aria-expanded')).toBe('false')
       await row.click()
       await expect.poll(() => row.getAttribute('aria-expanded')).toBe('true')
-      const terminal = row.locator('xpath=..').locator('[data-terminal]')
+      const terminal = call.locator('[data-terminal]')
       await terminal.waitFor()
       await terminal.getByText('echo CODE_ROUND_OK', { exact: true }).waitFor()
       await terminal.getByText('CODE_ROUND_OK', { exact: true }).waitFor()
@@ -237,7 +235,7 @@ describe.each(VARIANTS)('web e2e: PTC mode round renders nested sub-calls ($exec
     onTestFailed(() => saveFailureShot(page, `web-e2e-ptc-aria-${executionMode}`))
     await expandOwningTurnProcess(page, page.locator('[data-program-call]').first())
     await expandProgramCalls(page)
-    const row = page.locator('[data-subcalls] [data-sample="bash"]').first()
+    const row = page.locator('[data-subcalls] [data-sample="bash"] [data-disclosure-row]').first()
     if (await row.getAttribute('aria-expanded') !== 'true') await row.click()
     const snapshot = await captureExpandedTurnProcessAria(
       page,
@@ -301,9 +299,10 @@ describe.each(VARIANTS)('web e2e: PTC mode round renders nested sub-calls ($exec
     expect(await page.evaluate(() => document.documentElement.lang)).toBe('ja')
     await expandOwningTurnProcess(page, page.locator('[data-program-call]').first())
     await expandProgramCalls(page)
-    const row = page.locator('[data-subcalls] [data-sample="bash"]').first()
+    const call = page.locator('[data-subcalls] [data-sample="bash"]').first()
+    const row = call.locator('[data-disclosure-row]')
     if (await row.getAttribute('aria-expanded') !== 'true') await row.click()
-    await row.locator('xpath=..').getByText('echo CODE_ROUND_OK', { exact: true }).waitFor()
+    await call.getByText('echo CODE_ROUND_OK', { exact: true }).waitFor()
     const snapshot = await captureExpandedTurnProcessAria(page, '[class*="centerCol"]', scaffold.workspaceCwd)
     await compareOrRefreshGolden(
       join(snapshotDir, 'ui-ja.expected.md'), snapshot, MODE,

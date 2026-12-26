@@ -10,3 +10,10 @@ export function nextDesktopPackageEnvironment(environment?: NodeJS.ProcessEnv): 
  * @returns Whether this is a validated Next package.
  */
 export function isNextDesktopPackage(environment: NodeJS.ProcessEnv): boolean
+
+/**
+ * Next publishes one Windows feed and packages macOS launchers.
+ * @param target Resolved package target.
+ * @throws If no isolated Next installation and update path exists for this target.
+ */
+export function assertNextDesktopTarget(target: string): void

@@ -254,6 +254,7 @@ function Surface({
             const target = hitTest(root, released.clientX, released.clientY, tabId, canSplit, fits, dropZones)
             if (target === undefined) {
               if (containsPoint(root.getBoundingClientRect(), released.clientX, released.clientY)) return
+              if (intents.dropOutside?.(tabId, released.clientX, released.clientY)) return
               intents.floatTab(tabId, floatRectAt(released.clientX, released.clientY, FLOAT_DEFAULT_SIZE))
               return
             }
@@ -316,8 +317,10 @@ function Surface({
 
 /** Recursive docked layout; floating content is rendered separately by FloatLayer. */
 export function DockSurface(props: DockSurfaceProps): ReactNode {
-  return <Surface {...props} draw={(callbacks, preview) =>
-    <PaneTree state={props.state} nodeId={props.state.rootId} callbacks={callbacks} preview={preview} />} />
+  const { state } = props
+  const draw = useCallback((callbacks: PaneCallbacks, preview: SizePreview | undefined) =>
+    <PaneTree state={state} nodeId={state.rootId} callbacks={callbacks} preview={preview} />, [state])
+  return <Surface {...props} draw={draw} />
 }
 
 /** Horizontal Sidebar layout with stable tab containers across docking and floating. */
@@ -325,11 +328,12 @@ export type DockLayoutProps = DockSurfaceProps & TabRetention
 
 /**
  * Render one pane or two horizontal panes, and their floats, in one stable content tree.
- * @param props - layout, gestures and lazy body-retention policy.
+ * @param props - layout, gestures and body-retention policy.
  * @returns the layout; the containing ancestors must not establish a fixed-position containing block.
  *   They may clip `overflow`, which does not reach the fixed-position floats.
  */
 export function DockLayout(props: DockLayoutProps): ReactNode {
-  return <Surface {...props} draw={(callbacks, preview) =>
-    <TabLayout {...props} callbacks={callbacks} preview={preview} />} />
+  const draw = useCallback((callbacks: PaneCallbacks, preview: SizePreview | undefined) =>
+    <TabLayout {...props} callbacks={callbacks} preview={preview} />, [props])
+  return <Surface {...props} draw={draw} />
 }

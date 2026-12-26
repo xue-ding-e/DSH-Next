@@ -1,5 +1,5 @@
 /** Recent conversation section with the sidebar's organization controls. */
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   IconArchiveOffOutlineRegular, IconArchiveCheckOutlineRegular, IconQueueOutlineRegular,
   IconSearchOutlineRegular, IconSlidersTwoOutlineRegular, Menu, Tooltip,
@@ -31,17 +31,36 @@ export function RecentSessions(props: SidebarSectionsProps) {
   }, [list, archived, pinned, organization, archivedFilter])
   const [quota, setQuota] = useState(PAGE_SIZE)
   const visible = groups.recent.slice(0, quota)
-  const move = (sessionId: SessionId, beforeId?: SessionId): void => {
+  const { actions, requestSidebarSection, startSession } = props
+  const toggle = useCallback((): void => {
+    actions.setRecentCollapsed(!organization.recentCollapsed)
+  }, [actions, organization.recentCollapsed])
+  const create = useCallback((): void => { startSession() }, [startSession])
+  const showMore = useCallback((): void => { setQuota(value => value + PAGE_SIZE) }, [])
+  const showLess = useCallback((): void => { setQuota(PAGE_SIZE) }, [])
+  const move = useCallback((sessionId: SessionId, beforeId?: SessionId): void => {
     const remaining = groups.recent.filter(id => id !== sessionId)
     const index = beforeId === undefined ? remaining.length : remaining.indexOf(beforeId)
     if (index < 0 || sessionId === beforeId) return
-    props.actions.setRecentOrder([...remaining.slice(0, index), sessionId, ...remaining.slice(index)])
-    props.actions.moveSessionToSidebarSection(sessionId, undefined, beforeId)
-  }
+    actions.setRecentOrder([...remaining.slice(0, index), sessionId, ...remaining.slice(index)])
+    actions.moveSessionToSidebarSection(sessionId, undefined, beforeId)
+  }, [actions, groups.recent])
+  const selectItem = useCallback((id: string): void => {
+    if (id === 'new-section') requestSidebarSection()
+    else if (id === 'group:workspace' || id === 'group:flat') {
+      actions.setGroupBy(id === 'group:workspace' ? 'workspace' : 'flat')
+      actions.setShowProjects(id === 'group:workspace')
+    } else if (id === 'sort:updated' || id === 'sort:manual') {
+      actions.setRecentSort(id === 'sort:updated' ? 'updated' : 'manual', groups.recent)
+    } else if (id === 'labels:projects') {
+      if (!organization.showProjects && groupBy === 'flat') actions.setGroupBy('workspace')
+      actions.setShowProjects(!organization.showProjects)
+    }
+  }, [actions, groupBy, groups.recent, organization.showProjects, requestSidebarSection])
   return <>
     {props.wide && <SidebarSectionFrame {...props} title={props.t('section.recent')} sectionId="recent"
-      expanded={!organization.recentCollapsed} onToggle={() => { props.actions.setRecentCollapsed(!organization.recentCollapsed) }}
-      onNew={() => { props.startSession() }} onAppend={move} trailing={<>
+      expanded={!organization.recentCollapsed} onToggle={toggle}
+      onNew={create} onAppend={move} trailing={<>
         <Tooltip label={props.t('sidebar.search')} side="bottom" portal>
           <button type="button" className={css.iconButton} aria-label={props.t('sidebar.search')} data-sidebar-search-trigger=""
             onClick={props.requestSearch}><IconSearchOutlineRegular size={16} /></button>
@@ -67,25 +86,14 @@ export function RecentSessions(props: SidebarSectionsProps) {
         `sort:${organization.recentSort}`,
         ...organization.showProjects ? ['labels:projects'] : [],
       ]}
-      onMenuSelect={(id) => {
-        if (id === 'new-section') props.requestSidebarSection()
-        else if (id === 'group:workspace' || id === 'group:flat') {
-          props.actions.setGroupBy(id === 'group:workspace' ? 'workspace' : 'flat')
-          props.actions.setShowProjects(id === 'group:workspace')
-        } else if (id === 'sort:updated' || id === 'sort:manual') {
-          props.actions.setRecentSort(id === 'sort:updated' ? 'updated' : 'manual', groups.recent)
-        } else if (id === 'labels:projects') {
-          if (!organization.showProjects && groupBy === 'flat') props.actions.setGroupBy('workspace')
-          props.actions.setShowProjects(!organization.showProjects)
-        }
-      }}>
+      onMenuSelect={selectItem}>
       <div className={css.dropArea}>
         <SidebarSessionRows {...props} sessionIds={visible} source="recent" onMove={move} archivedFilter={archivedFilter} />
       </div>
       {groups.recent.length > quota && <button type="button" className={css.showMore}
-        onClick={() => { setQuota(value => value + PAGE_SIZE) }}>{props.t('sidebar.showMore')}</button>}
+        onClick={showMore}>{props.t('sidebar.showMore')}</button>}
       {quota > PAGE_SIZE && groups.recent.length > PAGE_SIZE && <button type="button" className={css.showMore}
-        onClick={() => { setQuota(PAGE_SIZE) }}>{props.t('sidebar.showLess')}</button>}
+        onClick={showLess}>{props.t('sidebar.showLess')}</button>}
     </SidebarSectionFrame>}
   </>
 }
@@ -94,31 +102,38 @@ export function RecentSessions(props: SidebarSectionsProps) {
 export function SidebarSectionCreateDialog(props: SidebarSectionsProps) {
   const request = props.useSidebarSectionRequest(state => state)
   const organization = props.useStore(sidebarOrganizationOf)
+  const { actions, closeSidebarSectionRequest } = props
+  const save = useCallback((title: string): void => {
+    if (request === null) return
+    const id = randomUUID()
+    actions.createSidebarSection(id, title)
+    if (request.sessionId !== undefined) actions.moveSessionToSidebarSection(request.sessionId, id)
+    closeSidebarSectionRequest()
+  }, [actions, closeSidebarSectionRequest, request])
   return request === null ? null : <SidebarSectionNameDialog key={request.sequence} t={props.t}
     title={props.t('sidebar.newSection')} existingNames={organization.sections.map(section => section.title)}
-    onClose={props.closeSidebarSectionRequest} onSave={(title) => {
-      const id = randomUUID()
-      props.actions.createSidebarSection(id, title)
-      if (request.sessionId !== undefined) props.actions.moveSessionToSidebarSection(request.sessionId, id)
-      props.closeSidebarSectionRequest()
-    }} />
+    onClose={closeSidebarSectionRequest} onSave={save} />
 }
 
 /** Archived visibility remains a separate control beside the Recent menu. */
 function SidebarFilterMenu(props: SidebarSectionsProps) {
   const [open, setOpen] = useState(false)
   const filter = props.useStore(state => state.archivedFilter ?? 'default')
-  return <Menu open={open} onClose={() => { setOpen(false) }} portal autoFocus align="end"
+  const { actions } = props
+  const close = useCallback((): void => { setOpen(false) }, [])
+  const toggle = useCallback((): void => { setOpen(value => !value) }, [])
+  const selectFilter = useCallback((id: string): void => {
+    if (id === 'default' || id === 'show' || id === 'only') actions.setArchivedFilter(id)
+    close()
+  }, [actions, close])
+  return <Menu open={open} onClose={close} portal autoFocus align="end"
     selectedId={filter} items={[
       { id: 'default', label: props.t('viewOptions.hideArchived'), icon: <IconArchiveOffOutlineRegular /> },
       { id: 'show', label: props.t('viewOptions.showArchived'), icon: <IconQueueOutlineRegular /> },
       { id: 'only', label: props.t('viewOptions.onlyArchived'), icon: <IconArchiveCheckOutlineRegular /> },
-    ]} onSelect={(id) => {
-      if (id === 'default' || id === 'show' || id === 'only') props.actions.setArchivedFilter(id)
-      setOpen(false)
-    }} anchor={<Tooltip label={props.t('sidebar.filter')} side="bottom" portal>
+    ]} onSelect={selectFilter} anchor={<Tooltip label={props.t('sidebar.filter')} side="bottom" portal>
       <button type="button" className={css.iconButton} aria-haspopup="menu" aria-expanded={open}
-        aria-label={props.t('sidebar.filter')} onClick={() => { setOpen(value => !value) }}>
+        aria-label={props.t('sidebar.filter')} onClick={toggle}>
         <IconSlidersTwoOutlineRegular size={16} />
       </button>
     </Tooltip>} />

@@ -7,15 +7,15 @@ import { homedir } from 'node:os'
 import { join, sep } from 'node:path'
 import type { Browser, Locator, Page } from 'playwright'
 import { chromium } from 'playwright'
-import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFailed, onTestFinished } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFailed } from 'vitest'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { abbreviateHomePath } from '@deepseek-ai/dsh-util-workspace-path'
 import {
   SESSION_FORMAT_VERSION,
-  Session,
   type SessionId,
   SessionSeq,
 } from '@deepseek-ai/dsh-session'
+import { openSyntheticSession } from './synthetic-session.ts'
 import type {} from '@deepseek-ai/dsh-session-reference/types'
 import type {} from '@deepseek-ai/dsh-session-title'
 import {
@@ -76,8 +76,9 @@ async function replaceReferenceQuery(page: Page, input: Locator, text: string): 
 }
 
 /** Build one closed source session with a stable title for reference discovery. */
-function sourceSessionFixture(): string {
-  const session = Session.create(brandString<SessionId>(SOURCE_SESSION_ID))
+async function sourceSessionFixture(): Promise<string> {
+  await using fixture = await openSyntheticSession(SOURCE_SESSION_ID)
+  const { session } = fixture
   session.append('turn/start', {
     turn: 1,
   })
@@ -107,8 +108,9 @@ function sourceSessionFixture(): string {
 }
 
 /** Build one target log with the direct message durably before its recalled context. */
-function targetSessionFixture(): string {
-  const session = Session.create(brandString<SessionId>(TARGET_SESSION_ID))
+async function targetSessionFixture(): Promise<string> {
+  await using fixture = await openSyntheticSession(TARGET_SESSION_ID)
+  const { session } = fixture
   session.append('turn/start', { turn: 1 })
   const user = session.append('user/message', createUserMessage({
     content: [{ type: 'text', text: '@Research notes what changed?' }],
@@ -164,8 +166,8 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
   beforeAll(async () => {
     scaffold = await launchWebScaffold({})
     const targetCreatedAt = WEB_FIXTURE_TIME - 60_000
-    await seedSession(scaffold, sourceSessionFixture(), SOURCE_SESSION_ID, undefined, { createdAt: targetCreatedAt - 1 })
-    await seedSession(scaffold, targetSessionFixture(), TARGET_SESSION_ID, undefined, { createdAt: targetCreatedAt })
+    await seedSession(scaffold, await sourceSessionFixture(), SOURCE_SESSION_ID, undefined, { createdAt: targetCreatedAt - 1 })
+    await seedSession(scaffold, await targetSessionFixture(), TARGET_SESSION_ID, undefined, { createdAt: targetCreatedAt })
     browser = await chromium.launch()
     page = await newEnglishPage(browser)
     await pinBrowserClock(page)
@@ -191,132 +193,6 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
   afterAll(async () => {
     await browser?.close()
     await scaffold?.close()
-  })
-
-  afterEach(async () => {
-    await page.mouse.up()
-    await page.setViewportSize({ width: 1680, height: 1000 })
-    await page.emulateMedia({ colorScheme: 'light' })
-    const collapseRight = page.getByRole('button', { name: 'Collapse right sidebar', exact: true })
-    if (await collapseRight.isVisible()) await collapseRight.click()
-  })
-
-  it.each([
-    ['recent', 'content', 1680], ['workspace', 'content', 1680],
-    ['recent', 'rightbar', 1680], ['workspace', 'rightbar', 1680], ['search', 'content', 1680],
-  ] as const)('drags a %s conversation onto %s at %ipx without losing its draft or reordering the sidebar', async (origin, destinationArea, width) => {
-    onTestFailed(() => saveFailureShot(page, 'web-e2e-reference-drag'))
-    await page.setViewportSize({ width, height: 1000 })
-    await page.emulateMedia({ colorScheme: origin === 'workspace' ? 'dark' : 'light' })
-    const input = page.locator('[data-composer-input]').first()
-    if (origin === 'workspace') {
-      const group = page.getByRole('treeitem', { name: /Ungrouped/ })
-      if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
-    }
-    const search = page.getByPlaceholder('Search session names', { exact: true })
-    if (origin === 'search') {
-      await page.getByRole('button', { name: 'Search sessions', exact: true }).click()
-      await search.fill(SOURCE_SESSION_ID)
-    }
-    const prefix = origin === 'recent' ? 'recent-session' : origin === 'search' ? 'search-session' : 'session'
-    const source = page.locator(`[data-row-key="${prefix}:${SOURCE_SESSION_ID}"]`)
-    await source.waitFor()
-    await writeComposerDraft(page, input, 'Keep this draft. ')
-    if (destinationArea === 'rightbar') await page.getByRole('button', { name: 'Open right sidebar', exact: true }).click()
-    const destinationRegion = page.locator(destinationArea === 'rightbar' ? '[data-rightbar-col]' : '[data-conversation-content]').first()
-    await expect.poll(async () => (await destinationRegion.boundingBox())?.width ?? 0).toBeGreaterThan(0)
-    await source.hover()
-    const order = await page.evaluate(() => localStorage.getItem('dsh.workspace.view.v5'))
-    const from = await source.boundingBox()
-    const destination = await destinationRegion.boundingBox()
-    if (from === null || destination === null) throw new Error('Conversation drag targets are not visible')
-    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
-    await page.mouse.down()
-    await page.mouse.move(from.x + from.width / 2 + 10, from.y + from.height / 2, { steps: 3 })
-    if (origin === 'workspace') {
-      const hovered = await page.locator(`[data-row-key="session:${TARGET_SESSION_ID}"]`).boundingBox()
-      if (hovered === null) throw new Error('Sidebar reorder row is not visible')
-      await page.mouse.move(hovered.x + hovered.width / 2, hovered.y + hovered.height / 2, { steps: 10 })
-    }
-    await page.mouse.move(destination.x + destination.width / 2, destination.y + destination.height / 3, { steps: 10 })
-    const invitation = page.locator('[data-session-reference-drop]')
-    await invitation.waitFor({ state: 'visible' })
-    expect(await invitation.textContent()).toBe('Release to reference chat')
-    const main = await page.locator('[data-main-column]').boundingBox()
-    const mask = await invitation.boundingBox()
-    if (main === null || mask === null) throw new Error('Drop invitation bounds are unavailable')
-    expect(mask.x).toBeCloseTo(main.x, 0)
-    expect(mask.width).toBeGreaterThanOrEqual(main.width)
-    const hint = await invitation.locator('span').boundingBox()
-    if (hint === null) throw new Error('Drop invitation text is unavailable')
-    expect(hint.x).toBeGreaterThanOrEqual(mask.x)
-    expect(hint.x + hint.width).toBeLessThanOrEqual(mask.x + mask.width)
-    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2, { steps: 10 })
-    await invitation.waitFor({ state: 'hidden' })
-    await page.mouse.move(destination.x + destination.width / 2, destination.y + destination.height / 3, { steps: 10 })
-    await invitation.waitFor({ state: 'visible' })
-    await page.screenshot({ path: join(SNAPSHOT_DIR, '..', '..', '..', '..', '..', '.playwright-mcp', `conversation-drop-${origin}-${destinationArea}-${width}.png`) })
-    await page.mouse.up()
-    await invitation.waitFor({ state: 'hidden' })
-    const chip = input.locator('[data-composer-chip]')
-    await expect.poll(() => chip.count()).toBe(1)
-    expect(await chip.textContent()).toBe('Untitled')
-    expect(await input.textContent()).toContain('Keep this draft.')
-    if (origin === 'search') {
-      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
-      await page.mouse.down()
-      await page.mouse.move(destination.x + destination.width / 2, destination.y + destination.height / 3, { steps: 10 })
-      await invitation.waitFor({ state: 'visible' })
-      await page.mouse.up()
-      await invitation.waitFor({ state: 'hidden' })
-      expect(await chip.count()).toBe(1)
-    }
-    await page.keyboard.insertText('Continue typing')
-    expect(await input.textContent()).toContain('Continue typing')
-    expect(await page.evaluate(() => localStorage.getItem('dsh.workspace.view.v5'))).toBe(order)
-    await writeComposerDraft(page, input, '')
-    if (origin === 'search') await search.press('Escape')
-    if (destinationArea === 'rightbar') await page.getByRole('button', { name: 'Collapse right sidebar', exact: true }).click()
-    await page.emulateMedia({ colorScheme: 'light' })
-    await page.setViewportSize({ width: 1680, height: 1000 })
-    expect(tripwire.warnings).toEqual([])
-    expect(tripwire.pageErrors).toEqual([])
-  })
-
-  it('opens a dragged conversation from the dedicated sidebar target', async () => {
-    const sidebarScaffold = await launchWebScaffold({})
-    onTestFinished(() => sidebarScaffold.close())
-    await seedSession(sidebarScaffold, sourceSessionFixture(), SOURCE_SESSION_ID)
-    await seedSession(sidebarScaffold, targetSessionFixture(), TARGET_SESSION_ID)
-    const isolated = await newEnglishPage(browser)
-    try {
-      await isolated.goto(sidebarScaffold.authenticatedUrl, { waitUntil: 'load' })
-      const group = isolated.getByRole('treeitem', { name: /Ungrouped/ })
-      if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
-      await isolated.locator(`[data-row-key="session:${TARGET_SESSION_ID}"]`).click()
-      await isolated.locator(`[data-main-column] [data-conversation-session="${TARGET_SESSION_ID}"]`).waitFor()
-
-      const source = isolated.locator(`[data-row-key="session:${SOURCE_SESSION_ID}"]`)
-      await source.hover()
-      const from = await source.boundingBox()
-      if (from === null) throw new Error('Sidebar drag source is unavailable')
-      const start = { x: from.x + from.width / 2, y: from.y + from.height / 2 }
-      await isolated.mouse.move(start.x, start.y)
-      await isolated.mouse.down()
-      await isolated.mouse.move(start.x + 10, start.y, { steps: 3 })
-      const target = isolated.locator('[data-session-drop-zone]').getByText('Open in sidebar', { exact: true })
-      await target.waitFor()
-      const to = await target.boundingBox()
-      if (to === null) throw new Error('Sidebar drop target is unavailable')
-      await isolated.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 })
-      await isolated.mouse.up()
-
-      await isolated.locator('[data-rightbar-col]').getByText('Research context for the reference menu.').waitFor()
-      expect(await isolated.locator(`[data-main-column] [data-conversation-session="${TARGET_SESSION_ID}"]`).count()).toBe(1)
-      expect(await isolated.locator('[data-main-column] [data-composer-chip]').count()).toBe(0)
-    } finally {
-      await isolated.context().close()
-    }
   })
 
   async function verifyFileTreeDrop(page: Page) {
@@ -371,39 +247,6 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
       .toEqual(messages)
     await writeComposerDraft(page, input, '')
   }
-
-  it('keeps a native reference drop on the narrow navigation mask out of the inert conversation', async () => {
-    const input = page.locator('[data-composer-input]').first()
-    await writeComposerDraft(page, input, 'Keep this draft. ')
-    await page.setViewportSize({ width: 390, height: 1000 })
-    await revealNavigationDrawer(page, 'en')
-    const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true })
-    const source = drawer.locator(`[data-row-key="recent-session:${SOURCE_SESSION_ID}"]`)
-    await source.hover()
-    const observation = await page.evaluateHandle(() => {
-      const abort = new AbortController()
-      document.addEventListener('dragover', (event) => {
-        document.documentElement.dataset.nativeReferenceDrag = String(event.dataTransfer?.types.includes('application/x-dsh-session-reference'))
-      }, { capture: true, once: true, signal: abort.signal })
-      return abort
-    })
-    onTestFinished(async () => {
-      await observation.evaluate((abort) => { abort.abort() })
-      await observation.dispose()
-      await page.locator('html').evaluate((element) => { delete element.dataset.nativeReferenceDrag })
-    })
-    const row = await source.boundingBox()
-    if (row === null) throw new Error('Narrow navigation drag source is not visible')
-    await page.mouse.move(row.x + row.width / 2, row.y + row.height / 2)
-    await page.mouse.down()
-    await page.mouse.move(row.x + row.width / 2 + 10, row.y + row.height / 2, { steps: 3 })
-    await expect.poll(() => page.locator('html').getAttribute('data-native-reference-drag')).toBe('true')
-    await page.mouse.move(385, row.y + row.height / 2, { steps: 10 })
-    expect(await page.locator('[data-session-reference-drop]').count()).toBe(0)
-    await page.mouse.up()
-    expect(await input.locator('[data-composer-chip]').count()).toBe(0)
-    expect(await input.textContent()).toContain('Keep this draft.')
-  })
 
   it('groups both sources and projects files and sessions as structured inline icon labels', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-reference-composer'))
@@ -681,33 +524,6 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
     await assertFixtureInventory(SNAPSHOT_DIR, ['menu.expected.md', 'order.expected.md'])
   })
 
-  it('keeps recent conversations in update order across navigation and reload without changing the workspace tree', async () => {
-    onTestFailed(() => saveFailureShot(page, 'web-e2e-recent-order'))
-    const recent = page.getByRole('region', { name: 'Recent', exact: true })
-    const rows = recent.locator('[data-row-key^="recent-session:"]')
-    const treeRows = page.locator('[role="treeitem"][data-row-key^="session:"]')
-    const treeOrder = await treeRows.evaluateAll(elements => elements.map(element => element.getAttribute('data-row-key')))
-    expect(treeOrder).toEqual(expect.arrayContaining([`session:${SOURCE_SESSION_ID}`, `session:${TARGET_SESSION_ID}`]))
-    const recentOrder = await rows.evaluateAll(elements => elements.map(element => element.getAttribute('data-row-key')))
-    const openedAt = Date.now() + 60_000
-    await page.clock.setFixedTime(openedAt)
-    await recent.locator(`[data-row-key="recent-session:${SOURCE_SESSION_ID}"]`).click()
-    await expect.poll(() => rows.evaluateAll(elements => elements.map(element => element.getAttribute('data-row-key')))).toEqual(recentOrder)
-    await page.clock.setFixedTime(openedAt + 1_000)
-    await recent.locator(`[data-row-key="recent-session:${TARGET_SESSION_ID}"]`).click()
-    await expect.poll(() => rows.evaluateAll(elements => elements.map(element => element.getAttribute('data-row-key')))).toEqual(recentOrder)
-    expect(await treeRows.evaluateAll(elements => elements.map(element => element.getAttribute('data-row-key')))).toEqual(treeOrder)
-
-    const warningStart = tripwire.warnings.length
-    await page.reload()
-    await recent.waitFor()
-    await expect.poll(() => rows.evaluateAll(elements => elements.map(element => element.getAttribute('data-row-key')))).toEqual(recentOrder)
-    await expect.poll(() => treeRows.evaluateAll(elements => elements.map(element => element.getAttribute('data-row-key')))).toEqual(treeOrder)
-    acknowledgeReloadConnectionLoss(tripwire, warningStart)
-    expect(tripwire.pageErrors).toEqual([])
-    expect(tripwire.warnings).toEqual([])
-  })
-
   it('drags file-tree files and folders onto the conversation without sending or uploading', async () => {
     const isolated = await newEnglishPage(browser)
     try {
@@ -808,5 +624,299 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
       .filter(event => event.type === 'user/message' || event.type.startsWith('turn/'))).toEqual(beforeEvents)
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])
+  })
+  it('references a Session row dropped on the composer after the retained selection and undoes it as one edit', async () => {
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-reference-session-drop'))
+    const group = page.getByRole('treeitem', { name: /Ungrouped/ })
+    await group.waitFor({ timeout: 15_000 })
+    if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
+    await page.locator(`[data-row-key="session:${TARGET_SESSION_ID}"]`).click()
+    await page.locator('[data-chat-flow-kind="user"]').filter({ hasText: 'Research notes' }).waitFor()
+    const input = page.locator('[data-composer-input]').first()
+    const chip = input.locator('[data-composer-chip]')
+    const sessionId = brandString<SessionId>(TARGET_SESSION_ID)
+    // Opening a Session records its own settings events; a sent draft would add a message or a turn.
+    const conversationEvents = async () => (await readPersistedEvents(scaffold, sessionId))
+      .filter(event => event.type === 'user/message' || event.type.startsWith('turn/'))
+    const beforeEvents = await conversationEvents()
+    const rowOrder = () => page.locator('[data-row-key^="session:"]').evaluateAll(rows => rows.map(row => row.getAttribute('data-row-key')))
+    const beforeOrder = await rowOrder()
+
+    // Opening the source populates its title cache, so the title-dependent navigation scenario runs after this drop.
+    await replaceReferenceQuery(page, input, '@reference-source')
+    await (await settledSourceOption(page.getByRole('listbox', { name: 'Trigger suggestions' }))).click()
+    await expect.poll(() => chip.textContent()).toBe(SOURCE_SESSION_ID)
+    await page.keyboard.press('ControlOrMeta+A')
+    const pickerClipboard = await copiedText(input)
+    expect(pickerClipboard).toMatch(/^@\[reference-source-session\]\(dsh-session:[\w-]+\) $/)
+
+    // The dedicated sidebar card stays outside the composer's reference target.
+    const collapse = page.getByRole('button', { name: 'Collapse right sidebar' })
+    if (await collapse.count() > 0) await collapse.click()
+    await page.locator('[data-sidebar-right-expand]').waitFor()
+    const draft = 'Compare selected, then finish.'
+    await writeComposerDraft(page, input, draft)
+    const word = await input.evaluate((node) => {
+      const text = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode()
+      if (text === null) throw new Error('Composer draft has no text')
+      const range = document.createRange()
+      range.setStart(text, 'Compare '.length)
+      range.setEnd(text, 'Compare selected'.length)
+      const rect = range.getBoundingClientRect()
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+    })
+    await page.mouse.dblclick(word.x, word.y)
+    // Copy observes the editor's committed selection, which the drop inserts after.
+    await expect.poll(() => copiedText(input)).toBe('selected')
+
+    const row = (await page.locator(`[data-row-key="session:${SOURCE_SESSION_ID}"]`).boundingBox())!
+    const composer = (await page.locator('[data-composer-card]').filter({ has: input }).boundingBox())!
+    const x = composer.x + composer.width / 2
+    const y = composer.y + composer.height / 2
+    await page.mouse.move(row.x + 30, row.y + row.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(row.x + 40, row.y + row.height / 2 + 10, { steps: 3 })
+    const invitation = page.locator('[data-session-reference-drop]')
+    const sidebarTarget = page.locator('[data-drop-zone][data-compact]').filter({ hasText: 'Open in sidebar' })
+    await sidebarTarget.waitFor()
+    expect(await page.locator('[data-drop-zone]').count()).toBe(1)
+    expect(await invitation.count()).toBe(0)
+    const sidebarBounds = await sidebarTarget.boundingBox()
+    if (sidebarBounds === null) throw new Error('The sidebar card has no hit area')
+    expect(sidebarBounds.x).toBeGreaterThan(x)
+    // Keep the native pointer over the retained selection while Chromium delivers the first dragover.
+    await expect.poll(async () => {
+      await page.mouse.move(x + 1, y)
+      await page.mouse.move(x, y)
+      return invitation.isVisible()
+    }, { timeout: 15_000 }).toBe(true)
+    expect(await invitation.textContent()).toBe('Release to reference chat')
+    expect(await page.locator('[data-drop-zone]').count()).toBe(1)
+    expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('[data-drop-zone]') === null,
+      { x, y })).toBe(true)
+    await page.mouse.up()
+    await invitation.waitFor({ state: 'hidden' })
+
+    // The selected word stays, and the reference follows it.
+    await expect.poll(() => input.textContent()).toBe(`Compare selected ${SOURCE_SESSION_ID} , then finish.`)
+    // The targets leave when the drag ends, after the drop itself.
+    await expect.poll(() => page.locator('[data-drop-zone]').count()).toBe(0)
+    expect(await chip.evaluate(node => ({ label: node.textContent, icons: node.querySelectorAll('svg').length })))
+      .toEqual({ label: SOURCE_SESSION_ID, icons: 1 })
+    // The keyboard is back in the draft with the caret after the reference.
+    await expect.poll(() => input.evaluate(node => node === document.activeElement)).toBe(true)
+    // One insertion is one undo step, however slowly the keys would have arrived.
+    await page.keyboard.insertText('too')
+    await expect.poll(() => input.textContent()).toBe(`Compare selected ${SOURCE_SESSION_ID} too, then finish.`)
+    await page.keyboard.press('ControlOrMeta+A')
+    expect(await copiedText(input)).toBe(`Compare selected ${pickerClipboard}too, then finish.`)
+
+    await page.keyboard.press('ControlOrMeta+Z')
+    await page.keyboard.press('ControlOrMeta+Z')
+    await expect.poll(() => input.textContent()).toBe(draft)
+    expect(await chip.count()).toBe(0)
+    // The drop neither reordered the list, opened the Session aside, nor sent anything.
+    expect(await rowOrder()).toEqual(beforeOrder)
+    expect(await page.locator('[data-sidebar-chat]').count()).toBe(0)
+    expect(await conversationEvents()).toEqual(beforeEvents)
+    expect(tripwire.pageErrors).toEqual([])
+    expect(tripwire.warnings).toEqual([])
+  })
+
+  it('keeps recent conversations in update order across navigation and reload without changing the workspace tree', async () => {
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-recent-order'))
+    const recent = page.getByRole('region', { name: 'Recent', exact: true })
+    const rows = recent.locator('[data-row-key^="recent-session:"]')
+    const treeRows = page.locator('[role="treeitem"][data-row-key^="session:"]')
+    const treeOrder = await treeRows.evaluateAll(elements => elements.map(element => element.getAttribute('data-row-key')))
+    expect(treeOrder).toEqual(expect.arrayContaining([`session:${SOURCE_SESSION_ID}`, `session:${TARGET_SESSION_ID}`]))
+    const recentOrder = await rows.evaluateAll(elements => elements.map(element => element.getAttribute('data-row-key')))
+    const openedAt = Date.now() + 60_000
+    await page.clock.setFixedTime(openedAt)
+    await recent.locator(`[data-row-key="recent-session:${SOURCE_SESSION_ID}"]`).click()
+    await expect.poll(() => rows.evaluateAll(elements => elements.map(element => element.getAttribute('data-row-key')))).toEqual(recentOrder)
+    await page.clock.setFixedTime(openedAt + 1_000)
+    await recent.locator(`[data-row-key="recent-session:${TARGET_SESSION_ID}"]`).click()
+    await expect.poll(() => rows.evaluateAll(elements => elements.map(element => element.getAttribute('data-row-key')))).toEqual(recentOrder)
+    expect(await treeRows.evaluateAll(elements => elements.map(element => element.getAttribute('data-row-key')))).toEqual(treeOrder)
+
+    const warningStart = tripwire.warnings.length
+    await page.reload()
+    await recent.waitFor()
+    await expect.poll(() => rows.evaluateAll(elements => elements.map(element => element.getAttribute('data-row-key')))).toEqual(recentOrder)
+    await expect.poll(() => treeRows.evaluateAll(elements => elements.map(element => element.getAttribute('data-row-key')))).toEqual(treeOrder)
+    acknowledgeReloadConnectionLoss(tripwire, warningStart)
+    expect(tripwire.pageErrors).toEqual([])
+    expect(tripwire.warnings).toEqual([])
+  })
+})
+
+describe.skipIf(MODE === 'record')('web e2e: native conversation drag surfaces', () => {
+  let scaffold: WebScaffold
+  let browser: Browser
+  let page: Page
+  let tripwire: ReturnType<typeof watchConsole>
+
+  beforeAll(async () => {
+    scaffold = await launchWebScaffold({})
+    const source = await seedSession(scaffold, await sourceSessionFixture(), SOURCE_SESSION_ID)
+    await seedSession(scaffold, await targetSessionFixture(), TARGET_SESSION_ID)
+    await scaffold.ctx.sessionController.rename({ sessionId: source, title: 'Research notes' })
+    browser = await chromium.launch()
+  }, 120_000)
+
+  beforeEach(async () => {
+    page = await newEnglishPage(browser)
+    tripwire = watchConsole(page)
+    await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
+    await connectFreshWorkspace(page, scaffold.workspaceCwd)
+  })
+
+  afterEach(async () => {
+    await page?.context().close()
+  })
+
+  afterAll(async () => {
+    try { await browser?.close() }
+    finally { await scaffold?.close() }
+  })
+
+  it.each([
+    ['recent', 'content', 1680], ['workspace', 'content', 1680],
+    ['recent', 'rightbar', 1680], ['workspace', 'rightbar', 1680], ['search', 'content', 1680],
+  ] as const)('drags a %s conversation onto %s at %ipx without losing its draft or reordering the sidebar', async (origin, destinationArea, width) => {
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-reference-drag'))
+    await page.setViewportSize({ width, height: 1000 })
+    await page.emulateMedia({ colorScheme: origin === 'workspace' ? 'dark' : 'light' })
+    const input = page.locator('[data-composer-input]').first()
+    await writeComposerDraft(page, input, 'Keep this draft. ')
+    if (origin === 'workspace') {
+      const group = page.getByRole('treeitem', { name: /Ungrouped/ })
+      if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
+    }
+    const search = page.getByRole('textbox', { name: 'Search sessions', exact: true })
+    if (origin === 'search') {
+      await page.getByRole('button', { name: 'Search sessions', exact: true }).click()
+      await search.fill('Research notes')
+    }
+    const rowKind = origin === 'recent' ? 'recent-session' : 'session'
+    const source = origin === 'search'
+      ? page.getByRole('tree', { name: 'Search results', exact: true }).getByRole('treeitem', { name: /^Research notes/ })
+      : page.locator(`[data-row-key="${rowKind}:${SOURCE_SESSION_ID}"]`)
+    await source.waitFor()
+    await expect.poll(() => source.textContent()).toContain('Research notes')
+    if (destinationArea === 'rightbar') await page.getByRole('button', { name: 'Open right sidebar', exact: true }).click()
+    const destinationRegion = page.locator(destinationArea === 'rightbar' ? '[data-rightbar-col]' : '[data-conversation-content]').first()
+    await expect.poll(async () => (await destinationRegion.boundingBox())?.width ?? 0).toBeGreaterThan(0)
+    await source.hover()
+    const order = await page.evaluate(() => localStorage.getItem('dsh.workspace.view.v5'))
+    const from = await source.boundingBox()
+    const destination = await destinationRegion.boundingBox()
+    if (from === null || destination === null) throw new Error('Conversation drag targets are not visible')
+    await page.mouse.move(from.x + 30, from.y + from.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(from.x + 40, from.y + from.height / 2 + 10, { steps: 3 })
+    if (origin === 'workspace') {
+      const hovered = await page.locator(`[data-row-key="session:${TARGET_SESSION_ID}"]`).boundingBox()
+      if (hovered === null) throw new Error('Sidebar reorder row is not visible')
+      await page.mouse.move(hovered.x + hovered.width / 2, hovered.y + hovered.height / 2, { steps: 10 })
+    }
+    await page.mouse.move(destination.x + destination.width / 2, destination.y + destination.height / 3, { steps: 10 })
+    const invitation = page.locator('[data-session-reference-drop]')
+    await invitation.waitFor({ state: 'visible', timeout: 10_000 })
+    expect(await invitation.textContent()).toBe('Release to reference chat')
+    const main = await page.locator('[data-main-column]').boundingBox()
+    const mask = await invitation.boundingBox()
+    if (main === null || mask === null) throw new Error('Drop invitation bounds are unavailable')
+    expect(mask.x).toBeCloseTo(main.x, 0)
+    expect(mask.width).toBeGreaterThanOrEqual(main.width)
+    const hint = await invitation.locator('span').boundingBox()
+    if (hint === null) throw new Error('Drop invitation text is unavailable')
+    expect(hint.x).toBeGreaterThanOrEqual(mask.x)
+    expect(hint.x + hint.width).toBeLessThanOrEqual(mask.x + mask.width)
+    await page.mouse.move(from.x + 30, from.y + from.height / 2, { steps: 10 })
+    await invitation.waitFor({ state: 'hidden' })
+    await page.mouse.move(destination.x + destination.width / 2, destination.y + destination.height / 3, { steps: 10 })
+    await invitation.waitFor({ state: 'visible' })
+    await page.mouse.up()
+    await invitation.waitFor({ state: 'hidden' })
+    const chip = input.locator('[data-composer-chip]')
+    await expect.poll(() => chip.count()).toBe(1)
+    expect(await chip.textContent()).toBe('Research notes')
+    expect(await input.textContent()).toContain('Keep this draft.')
+    if (origin === 'search') {
+      await page.mouse.move(from.x + 30, from.y + from.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(destination.x + destination.width / 2, destination.y + destination.height / 3, { steps: 10 })
+      await invitation.waitFor({ state: 'visible' })
+      await page.mouse.up()
+      await invitation.waitFor({ state: 'hidden' })
+      expect(await chip.count()).toBe(1)
+    }
+    await page.keyboard.insertText('Continue typing')
+    expect(await input.textContent()).toContain('Continue typing')
+    expect(await page.evaluate(() => localStorage.getItem('dsh.workspace.view.v5'))).toBe(order)
+    await writeComposerDraft(page, input, '')
+    if (destinationArea === 'rightbar') await page.getByRole('button', { name: 'Collapse right sidebar', exact: true }).click()
+    expect(tripwire.warnings).toEqual([])
+    expect(tripwire.pageErrors).toEqual([])
+  })
+
+  it('opens a dragged conversation from the dedicated sidebar target', async () => {
+    try {
+      const group = page.getByRole('treeitem', { name: /Ungrouped/ })
+      if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
+      await page.locator(`[data-row-key="session:${TARGET_SESSION_ID}"]`).click()
+      await page.locator(`[data-main-column] [data-conversation-session="${TARGET_SESSION_ID}"]`).waitFor()
+
+      const source = page.locator(`[data-row-key="session:${SOURCE_SESSION_ID}"]`)
+      await source.hover()
+      const from = await source.boundingBox()
+      if (from === null) throw new Error('Sidebar drag source is unavailable')
+      const start = { x: from.x + 30, y: from.y + from.height / 2 }
+      await page.mouse.move(start.x, start.y)
+      await page.mouse.down()
+      await page.mouse.move(start.x + 10, start.y, { steps: 3 })
+      const target = page.locator('[data-drop-zone]').filter({ hasText: 'Open in sidebar' })
+      await target.waitFor()
+      const to = await target.boundingBox()
+      if (to === null) throw new Error('Sidebar drop target is unavailable')
+      await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 })
+      await page.mouse.up()
+
+      await page.locator('[data-rightbar-col]').getByText('Research context for the reference menu.').waitFor()
+      expect(await page.locator(`[data-main-column] [data-conversation-session="${TARGET_SESSION_ID}"]`).count()).toBe(1)
+      expect(await page.locator('[data-main-column] [data-composer-chip]').count()).toBe(0)
+    } finally {
+      await page.mouse.up()
+    }
+  })
+
+  it('keeps a native reference drop on the narrow navigation mask out of the inert conversation', async () => {
+    const input = page.locator('[data-composer-input]').first()
+    await writeComposerDraft(page, input, 'Keep this draft. ')
+    await page.setViewportSize({ width: 390, height: 1000 })
+    await revealNavigationDrawer(page, 'en')
+    const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true })
+    const group = drawer.getByRole('treeitem', { name: /Ungrouped/ })
+    if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
+    const source = drawer.locator(`[data-row-key="session:${SOURCE_SESSION_ID}"]`)
+    await source.hover()
+    await page.evaluate(() => {
+      document.addEventListener('dragover', (event) => {
+        document.documentElement.dataset.nativeReferenceDrag = String(event.dataTransfer?.types.includes('application/x-dsh-session-reference'))
+      }, { capture: true, once: true })
+    })
+    const row = await source.boundingBox()
+    if (row === null) throw new Error('Narrow navigation drag source is not visible')
+    await page.mouse.move(row.x + 30, row.y + row.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(row.x + 40, row.y + row.height / 2, { steps: 3 })
+    await expect.poll(() => page.locator('html').getAttribute('data-native-reference-drag')).toBe('true')
+    await page.mouse.move(385, row.y + row.height / 2, { steps: 10 })
+    expect(await page.locator('[data-session-reference-drop]').count()).toBe(0)
+    await page.mouse.up()
+    expect(await input.locator('[data-composer-chip]').count()).toBe(0)
+    expect(await input.textContent()).toContain('Keep this draft.')
   })
 })

@@ -5,9 +5,10 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId, SessionSeq, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId, SessionSeq, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-reference/types'
 import type {} from '@deepseek-ai/dsh-session-title'
+import { openSyntheticSession } from './synthetic-session.ts'
 import { acknowledgeReloadConnectionLoss, launchWebScaffold, seedSession, watchConsole, type WebScaffold } from './scaffold.ts'
 import { connectFreshWorkspace, newEnglishPage, openSettings, saveFailureShot, writeComposerDraft } from './support.ts'
 
@@ -20,8 +21,9 @@ function fixtureLog(session: Session): string {
     cwd: '{{cwd}}', isSeeded: false, delegationDepth: 0 }), ...session.snapshotEvents().map(event => JSON.stringify(event)), ''].join('\n')
 }
 
-function fixture(id: SessionId): string {
-  const session = Session.create(id)
+async function fixture(id: SessionId): Promise<string> {
+  await using handle = await openSyntheticSession(id)
+  const { session } = handle
   session.append('turn/start', { turn: 1 })
   const text = id === SOURCE ? 'Source context for navigation.' : '@Reference notes check this.'
   const user = session.append('user/message', createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }), { surfaceOp: 'append' })
@@ -41,8 +43,9 @@ const SAME_TITLE_FIRST = SessionId('reference-history-source-a')
 const SAME_TITLE_SECOND = SessionId('reference-history-source-b')
 const SAME_TITLE_HISTORY = SessionId('reference-history-origin')
 
-function sameTitleSource(id: SessionId, text: string): string {
-  const session = Session.create(id)
+async function sameTitleSource(id: SessionId, text: string): Promise<string> {
+  await using handle = await openSyntheticSession(id)
+  const { session } = handle
   session.append('turn/start', { turn: 1 })
   const user = session.append('user/message', createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }),
     { surfaceOp: 'append' })
@@ -51,8 +54,9 @@ function sameTitleSource(id: SessionId, text: string): string {
   return fixtureLog(session)
 }
 
-function sameTitleHistory(): string {
-  const session = Session.create(SAME_TITLE_HISTORY)
+async function sameTitleHistory(): Promise<string> {
+  await using handle = await openSyntheticSession(SAME_TITLE_HISTORY)
+  const { session } = handle
   const messages: SessionSeq[] = []
   for (const [index, sessionId] of [SAME_TITLE_FIRST, SAME_TITLE_SECOND].entries()) {
     const turn = index + 1
@@ -111,8 +115,8 @@ describe('web e2e: Session reference navigation', () => {
   beforeAll(async () => {
     scaffold = await launchWebScaffold({ extraOverlayPath: fileURLToPath(new URL('./pin-browse-picker.overlay.yml', import.meta.url)) })
     await writeFile(join(scaffold.workspaceCwd, 'navigation-reference.md'), '# Reference preview regression\n')
-    await seedSession(scaffold, fixture(SOURCE), SOURCE, undefined, { createdAt: Date.now() - 2_000 })
-    await seedSession(scaffold, fixture(TARGET), TARGET, undefined, { createdAt: Date.now() - 1_000 })
+    await seedSession(scaffold, await fixture(SOURCE), SOURCE, undefined, { createdAt: Date.now() - 2_000 })
+    await seedSession(scaffold, await fixture(TARGET), TARGET, undefined, { createdAt: Date.now() - 1_000 })
     browser = await chromium.launch()
     page = await newEnglishPage(browser)
     tripwire = watchConsole(page)
@@ -309,11 +313,11 @@ describe('web e2e: historical Session references with matching labels', () => {
 
   beforeAll(async () => {
     scaffold = await launchWebScaffold({ extraOverlayPath: fileURLToPath(new URL('./pin-browse-picker.overlay.yml', import.meta.url)) })
-    await seedSession(scaffold, sameTitleSource(SAME_TITLE_FIRST, 'First matching-label source context.'), SAME_TITLE_FIRST,
+    await seedSession(scaffold, await sameTitleSource(SAME_TITLE_FIRST, 'First matching-label source context.'), SAME_TITLE_FIRST,
       undefined, { createdAt: Date.now() - 3_000 })
-    await seedSession(scaffold, sameTitleSource(SAME_TITLE_SECOND, 'Second matching-label source context.'), SAME_TITLE_SECOND,
+    await seedSession(scaffold, await sameTitleSource(SAME_TITLE_SECOND, 'Second matching-label source context.'), SAME_TITLE_SECOND,
       undefined, { createdAt: Date.now() - 2_000 })
-    await seedSession(scaffold, sameTitleHistory(), SAME_TITLE_HISTORY, undefined, { createdAt: Date.now() - 1_000 })
+    await seedSession(scaffold, await sameTitleHistory(), SAME_TITLE_HISTORY, undefined, { createdAt: Date.now() - 1_000 })
     browser = await chromium.launch()
     page = await newEnglishPage(browser)
     tripwire = watchConsole(page)

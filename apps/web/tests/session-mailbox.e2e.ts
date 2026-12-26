@@ -26,8 +26,9 @@ it('queues an explicit message, reads it in the destination, and acknowledges it
     const page = await newEnglishPage(browser)
     const tripwire = watchConsole(page)
     await page.goto(scaffold.authenticatedUrl)
-    const openChat = async (title: string) => {
-      await page.getByRole('region', { name: 'Recent', exact: true }).getByRole('button', { name: title, exact: true }).click()
+    const openChat = async (id: typeof source, title: string) => {
+      await page.getByRole('region', { name: 'Recent', exact: true })
+        .locator(`[data-row-key="recent-session:${id}"]`).getByRole('button').first().click()
       await page.getByRole('navigation', { name: 'Session hierarchy' }).getByText(title, { exact: true }).waitFor()
     }
     const openMailbox = async () => {
@@ -41,7 +42,7 @@ it('queues an explicit message, reads it in the destination, and acknowledges it
       return dialog
     }
 
-    await openChat('Mailbox source')
+    await openChat(source, 'Mailbox source')
     const send = await openMailbox()
     await send.getByRole('button', { name: 'Destination', exact: true }).click()
     await page.getByRole('menuitem', { name: 'Mailbox destination', exact: true }).click()
@@ -54,7 +55,7 @@ it('queues an explicit message, reads it in the destination, and acknowledges it
     expect(targetAfter === targetBefore).toBe(true)
     expect(targetAfter?.session.snapshotEvents().length).toBe(targetEvents)
     await send.getByRole('button', { name: 'Close', exact: true }).click()
-    await openChat('Mailbox destination')
+    await openChat(target, 'Mailbox destination')
     const receive = await openMailbox()
     await receive.getByRole('button', { name: 'Read inbox' }).click()
     const record = receive.getByRole('listitem').filter({ hasText: 'A queued mailbox message' })
@@ -92,13 +93,13 @@ it('keeps destination menus readable, bounded and keyboard accessible in both th
     const tripwire = watchConsole(page)
     await page.goto(scaffold.authenticatedUrl)
     await page.getByRole('region', { name: 'Recent', exact: true })
-      .getByRole('button', { name: 'Mailbox layout source', exact: true }).click()
+      .locator(`[data-row-key="recent-session:${source}"]`).getByRole('button').first().click()
     await page.getByRole('button', { name: 'Session mailbox', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Session mailbox', exact: true })
     const target = dialog.getByRole('button', { name: 'Destination', exact: true })
     const draft = dialog.getByLabel('Message', { exact: true })
     await draft.fill('Preserve this mailbox draft')
-    const screenshots = fileURLToPath(new URL('../../../.playwright-mcp/mailbox-ui/', import.meta.url))
+    const screenshots = join(scaffold.workspaceCwd, 'mailbox-ui')
     await mkdir(screenshots, { recursive: true })
     for (const scene of [
       { colorScheme: 'dark' as const, width: 1366, height: 900 },
@@ -160,7 +161,7 @@ it('keeps destination menus readable, bounded and keyboard accessible in both th
     })
     await chinese.goto(scaffold.authenticatedUrl)
     await chinese.getByRole('region', { name: '最近', exact: true })
-      .getByRole('button', { name: 'Mailbox layout source', exact: true }).click()
+      .locator(`[data-row-key="recent-session:${source}"]`).getByRole('button').first().click()
     await chinese.getByRole('button', { name: '会话信箱', exact: true }).click()
     await chinese.getByRole('dialog', { name: '会话信箱', exact: true }).getByLabel('消息', { exact: true }).fill('请在完成检查后，把结果发送到这个会话的信箱')
     await chinese.getByRole('button', { name: '目标会话', exact: true }).click()

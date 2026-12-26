@@ -111,7 +111,10 @@ async function requestOnce<T>(
       fail(new HarnessError('Desktop update connection timed out', 'ETIMEDOUT'))
     }, context.idleTimeoutMs)
   }
-  const cancelled = (): void => { fail(new Error('Desktop installer download cancelled')) }
+  const cancelled = (): void => {
+    const reason: unknown = context.signal.reason
+    fail(reason instanceof Error ? reason : new HarnessError('Desktop installer download cancelled', 'UPDATE_INSTALLER_CANCELLED', { cause: reason }))
+  }
 
   let request: InstallerRequest
   const redirect = (location: string): void => {

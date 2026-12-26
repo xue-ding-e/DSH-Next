@@ -197,7 +197,7 @@ export function trackSessionDrags(doc: Document, mounted: () => SessionId | unde
       publish(undefined)
       return
     }
-    const offersReference = transfer?.getData(SESSION_REFERENCE_DRAG_TYPE)
+    const offersReference = (transfer?.getData(SESSION_REFERENCE_DRAG_TYPE) ?? '') !== ''
     publish({
       sessionId: id,
       targets: dropTargets(doc, onScreen, frameColumnOf(event.target as Element)),

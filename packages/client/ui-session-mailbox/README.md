@@ -16,7 +16,7 @@ Send a message to another session and open its inbox.
 - [Explicit interaction](#mailbox-usage)
 - [Limits](#mailbox-implementation)
 
-This reference describes the Web conversation-header mailbox action. It mounts the generated [mailbox Remote contribution](../../api/session-mailbox-controller/README.md), uses the existing current-Host Session catalog, and displays untrusted messages as text nodes in the shared modal primitive.
+The Web conversation header places the mailbox action before the agent preset label. It mounts the generated [mailbox Remote contribution](../../api/session-mailbox-controller/README.md), uses the existing current-Host Session catalog, and displays untrusted messages as text nodes in the shared modal primitive.
 
 <a id="mailbox-usage"></a>
 ## Explicit interaction

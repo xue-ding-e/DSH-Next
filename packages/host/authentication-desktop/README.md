@@ -25,13 +25,13 @@ Desktop can access its Host with a private credential without a browser-token ex
 <a id="use-this-package"></a>
 ## Use this package
 
-The Desktop startup owner mounts the plugin through Cordis after receiving its private parent credential. It injects `connection` for Peer creation and `connection.authentication` for Provider registration; the Connection plugin provides both. Configuration is supplied in memory rather than written to a profile or settings file.
+The Desktop startup owner mounts the plugin through Cordis after receiving its private parent credential. It injects `connection` for Peer creation and `connection:authentication` for Provider registration; the Connection plugin provides both. Configuration is supplied in memory rather than written to a profile or settings file.
 
 | Field | Default | Meaning |
 |---|---|---|
 | `readSecret` | required | Function returning the credential already validated on the private parent IPC channel |
 
-The provider accepts one `dsh-desktop-session` Cookie value matching its credential. Duplicate values, malformed credentials and mismatches are rejected. Successful HTTP and WebSocket admission reuse its existing Peer. Disposing this plugin removes its provider registration and ends that Peer through the normal Connection lifecycle.
+The provider accepts one `dsh-desktop-session` Cookie value matching its credential. Duplicate values, malformed credentials and mismatches are rejected. Successful HTTP and WebSocket admission reuse its existing Peer. Only this authenticated Peer receives browser-only capabilities for the lifetime of the registration. Disposing this plugin removes its provider registration and ends that Peer through the normal Connection lifecycle.
 
 -----
 

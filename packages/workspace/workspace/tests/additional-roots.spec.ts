@@ -21,12 +21,12 @@ afterEach(async () => {
 
 describe('workspace additional root defaults', () => {
   it('accepts old records without directory defaults', () => {
-    const record = workspaceRecord.parse({ path: '/main', title: 'main', sessionIds: [], createdAt: 'then', updatedAt: 'then' })
+    const record = workspaceRecord.parse({ defaultEnvironmentId: 'main', title: 'main', sessionIds: [], createdAt: 'then', updatedAt: 'then' })
     expect(record.additionalRoots).toBeUndefined()
-    expect(record.path).toBe('/main')
+    expect(record.defaultEnvironmentId).toBe('main')
   })
   it('rejects malformed durable selections at the record parser', () => {
-    const record = { path: '/main', title: 'main', sessionIds: [], createdAt: 'then', updatedAt: 'then' }
+    const record = { defaultEnvironmentId: 'main', title: 'main', sessionIds: [], createdAt: 'then', updatedAt: 'then' }
     for (const root of [
       { path: '/extra', access: 'read' }, { path: '/extra' },
       { path: 'relative', access: 'reference' }, { path: '/extra\0', access: 'write' },

@@ -84,9 +84,9 @@ it('reports a duplicate plaintext artifact at startup without changing either fi
     }
     expect(inventory.ok).toBe(true)
     const entries = new Map(inventory.value.entries.map(entry => [entry.entryId, entry]))
-    expect(entries.get('include:workspace')).toMatchObject({
-      fiberPhase: 'failed', diagnostic: expect.stringContaining('configured for compression "zstd"'),
-    })
+    const workspace = entries.get('include:workspace')
+    expect(workspace?.fiberPhase).toBe('failed')
+    expect(workspace?.diagnostic).toContain('configured for compression "zstd"')
     expect(entries.get('include:workspace-controller')?.fiberPhase).toBe('pending')
     expect(entries.get('include:session-controller')?.fiberPhase).toBe('pending')
     expect(await rpc('workspace/create', { request: { path: join(root, 'project') } })).toMatchObject({
@@ -116,20 +116,19 @@ it.for([false, true])('restores history and folder creation with the duplicate o
       },
     })
     const files = await fixture(root, restoredId)
-    expect(await rpc('session/page', history(restoredId))).toMatchObject({
+    expect(await rpc('session/events', history(restoredId))).toMatchObject({
       ok: true, value: { records: files.events.map(event => ({ type: 'event', event })) },
     })
     const imported = await fixture(root, importedId)
-    const importedHistory = await rpc('session/page', history(importedId))
+    const importedHistory = await rpc('session/events', history(importedId))
     if (reframed) {
       expect(importedHistory).toMatchObject({
         ok: true, value: { records: imported.events.map(event => ({ type: 'event', event })) },
       })
       expect(await readFile(join(root, 'import-backup.jsonl.zstd'))).toEqual(await compressZstdFrame(imported.head + imported.body))
     } else {
-      expect(importedHistory).toMatchObject({
-        ok: false, error: { message: expect.stringContaining('first frame is not exactly one header line') },
-      })
+      expect(importedHistory).toMatchObject({ ok: false })
+      expect(importedHistory).toHaveProperty('error.message', expect.stringContaining('first frame is not exactly one header line'))
     }
     const path = join(root, 'new-folder')
     await mkdir(path)

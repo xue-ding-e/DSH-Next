@@ -13,7 +13,7 @@ import type { ImageVariantId } from '@deepseek-ai/dsh-attachment/types'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { resolveAdapterOptions } from '@deepseek-ai/dsh-llm-deepseek'
 import { inlineImages } from '@deepseek-ai/dsh-llm-deepseek/src/images.ts'
-import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createAssistantMessage, createToolResultMessage, createUserMessage, projectOffloadedImages, offloadedImageText, LlmAdapter, LlmError, type ToolCallId } from '@deepseek-ai/dsh-llm'
 import { IMAGE_OFFLOAD_REQUIRED_CODE, REQUEST_TOO_LARGE_CODE } from '@deepseek-ai/dsh-llm/error'
 import type { ContentBlock, GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
@@ -81,7 +81,7 @@ async function harness(adapter: ScriptedAdapter): Promise<Context> {
   contexts.push(ctx)
   await mountAgentLoopTestDependencies(ctx)
   await ctx.plugin(offload)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   ctx.llm.registerAdapter(['mock'], adapter)
   return ctx
 }
@@ -124,7 +124,7 @@ async function summaryHarness(script: ScriptEntry[]) {
   const ctx = await harness(adapter)
   await ctx.plugin(TokenMeter)
   const compact = new BasicCompactionEngine(ctx, { auto: false, summarizationProvider: 'mock', summarizationModel: 'summary' })
-  const agent = await ctx.agentLoop.create(brandString<SessionId>('summary-offload'), { provider: 'mock', model: 'mock' })
+  const agent = await createTestAgent(ctx, brandString<SessionId>('summary-offload'), { provider: 'mock', model: 'mock' })
   return { ctx, compact, agent, adapter }
 }
 
@@ -185,6 +185,16 @@ describe('summary image offload', () => {
     expect(end?.type === 'compaction/end' && typeof end.data.error).toBe('string')
   })
 
+  it('retries a rejected summary with the oldest half of its retained images omitted', async () => {
+    const { compact, agent, adapter } = await summaryHarness([
+      textResponse('answer'), bodyTooLarge(), bodyTooLarge(), textResponse('checkpoint'),
+    ])
+    await seedImages(agent, ['first', 'second', 'third'])
+    await compact.compactNow(agent, new AbortController().signal)
+    expect(adapter.requests.slice(1).map(offloadedNames)).toEqual([[], ['first', 'second'], ['first', 'second', 'third']])
+    expect(decisions(agent.session)).toHaveLength(2)
+  })
+
   it('preserves omission when a subsequent summary failure is terminal', async () => {
     const { compact, agent, adapter } = await summaryHarness([
       textResponse('answer'), offloadRequired(1), () => { throw new LlmError('provider outage', 'SERVER') },
@@ -238,7 +248,7 @@ describe('compaction-image-offload', () => {
   it('cancelling at failed-attempt settlement preserves images for later turns', async () => {
     const adapter = new ScriptedAdapter([offloadRequired(1), textResponse('continued')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('offload-cancel-before-record'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('offload-cancel-before-record'), { provider: 'mock', model: 'mock' })
     ctx.on('session/event', (session, event) => {
       if (session === agent.session && event.type === 'assistant/attempt') agent.cancel({ kind: 'user' })
     })
@@ -259,7 +269,7 @@ describe('compaction-image-offload', () => {
   it('cancelling after an image omission stops retry and retains the committed selection', async () => {
     const adapter = new ScriptedAdapter([offloadRequired(1), textResponse('continued')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('offload-cancel-after-record'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('offload-cancel-after-record'), { provider: 'mock', model: 'mock' })
     ctx.on('session/event', (session, event) => {
       if (session === agent.session && event.type === 'image/offload') agent.cancel({ kind: 'user' })
     })
@@ -280,10 +290,10 @@ describe('compaction-image-offload', () => {
   it('logs one exact image selection and retries without replacing the message', async () => {
     const adapter = new ScriptedAdapter([offloadRequired(2), textResponse('sent')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('offload-required'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('offload-required'), { provider: 'mock', model: 'mock' })
     const delegated: string[] = []
-    ctx.on('agent/request-error', ({ failure }, next) => {
-      delegated.push(failure.code)
+    ctx.on('agent/request-finish', ({ reason }, next) => {
+      if (reason.kind === 'error') delegated.push(reason.failure.code)
       return next()
     })
 
@@ -318,7 +328,7 @@ describe('compaction-image-offload', () => {
   it('counts the adapter prefix in request order after a surface replacement', async () => {
     const adapter = new ScriptedAdapter([offloadRequired(2), textResponse('sent')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('offload-reordered'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('offload-reordered'), { provider: 'mock', model: 'mock' })
     // An empty-content assistant node derives no message and carries no occurrence.
     agent.session.append('assistant/message', {
       turn: 0,
@@ -353,7 +363,7 @@ describe('compaction-image-offload', () => {
   it('offloads a tool-result image and leaves later images untouched', async () => {
     const adapter = new ScriptedAdapter([offloadRequired(1), textResponse('sent')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('offload-tool-result'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('offload-tool-result'), { provider: 'mock', model: 'mock' })
     const emptyCallId = brandString<ToolCallId>('empty')
     const callId = brandString<ToolCallId>('shot')
     const innerCallId = brandString<ToolCallId>('inner')
@@ -415,7 +425,7 @@ describe('compaction-image-offload', () => {
   it('advances across consecutive failures and preserves the first request snapshot', async () => {
     const adapter = new ScriptedAdapter([offloadRequired(1), offloadRequired(1), textResponse('sent')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('offload-repeat'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('offload-repeat'), { provider: 'mock', model: 'mock' })
     agent.followup(createUserMessage({
       content: [image('first'), image('second'), image('third')], source: { kind: 'user' },
     }))
@@ -435,8 +445,8 @@ describe('compaction-image-offload', () => {
     await fiber.dispose()
     const adapter = new ScriptedAdapter([offloadRequired(1)])
     ctx.llm.registerAdapter(['mock'], adapter)
-    await ctx.plugin(AgentLoop, { agents: [] })
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('offload-unloaded'), { provider: 'mock', model: 'mock' })
+    await ctx.plugin(AgentLoop, {})
+    const agent = await createTestAgent(ctx, brandString<SessionId>('offload-unloaded'), { provider: 'mock', model: 'mock' })
     agent.followup(createUserMessage({ content: [image('a')], source: { kind: 'user' } }))
     await agent.whenIdle()
     expect(adapter.requests).toHaveLength(1)
@@ -454,10 +464,10 @@ describe('compaction-image-offload', () => {
       throw new LlmError('provider outage', 'SERVER')
     }])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('offload-other-failure'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('offload-other-failure'), { provider: 'mock', model: 'mock' })
     const delegated: string[] = []
-    ctx.on('agent/request-error', ({ failure }, next) => {
-      delegated.push(failure.code)
+    ctx.on('agent/request-finish', ({ reason }, next) => {
+      if (reason.kind === 'error') delegated.push(reason.failure.code)
       return next()
     })
     agent.followup(createUserMessage({ content: [image('a')], source: { kind: 'user' } }))
@@ -469,10 +479,10 @@ describe('compaction-image-offload', () => {
   it('delegates IMAGE_OFFLOAD_REQUIRED once nothing remains to offload', async () => {
     const adapter = new ScriptedAdapter([offloadRequired(1)])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('offload-exhausted'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('offload-exhausted'), { provider: 'mock', model: 'mock' })
     const delegated: string[] = []
-    ctx.on('agent/request-error', ({ failure }, next) => {
-      delegated.push(failure.code)
+    ctx.on('agent/request-finish', ({ reason }, next) => {
+      if (reason.kind === 'error') delegated.push(reason.failure.code)
       return next()
     })
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'no images' }], source: { kind: 'user' } }))
@@ -488,7 +498,7 @@ describe('compaction-image-offload', () => {
     // without spending one attempt per image.
     const adapter = new ScriptedAdapter([bodyTooLarge(), bodyTooLarge(), textResponse('sent')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('body-too-large'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('body-too-large'), { provider: 'mock', model: 'mock' })
     agent.followup(createUserMessage({
       content: [image('a'), image('b'), image('c'), image('d')], source: { kind: 'user' },
     }))
@@ -498,13 +508,24 @@ describe('compaction-image-offload', () => {
     expect(agent.session.snapshotEvents().at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
   })
 
+  it('spans message boundaries when the oldest half ends partway through a message', async () => {
+    const { agent, adapter } = await summaryHarness([textResponse('answer'), bodyTooLarge(), textResponse('sent')])
+    const first = await seedImages(agent, ['a'])
+    const second = await seedImages(agent, ['b', 'c', 'd'])
+    expect(adapter.requests.map(offloadedNames)).toEqual([[], [], ['a', 'b']])
+    expect(decisions(agent.session)[0]?.data.targets).toEqual([
+      { seq: first.start, imageIndexes: [0] },
+      { seq: second.start, imageIndexes: [0] },
+    ])
+  })
+
   it('delegates a body-size failure once no images remain', async () => {
     const adapter = new ScriptedAdapter([bodyTooLarge()])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('body-too-large-text'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('body-too-large-text'), { provider: 'mock', model: 'mock' })
     const delegated: string[] = []
-    ctx.on('agent/request-error', ({ failure }, next) => {
-      delegated.push(failure.code)
+    ctx.on('agent/request-finish', ({ reason }, next) => {
+      if (reason.kind === 'error') delegated.push(reason.failure.code)
       return next()
     })
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'text only' }], source: { kind: 'user' } }))

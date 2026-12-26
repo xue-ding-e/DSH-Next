@@ -1,7 +1,7 @@
 /** Update channels for official Desktop settings and Next packages. */
 import type { DesktopUpdatePreferences } from './settings-file.ts'
 
-/** User-selectable update channels for the official distribution. */
+/** Update channel identifier (`stable`, `develop` or `nightly`). */
 export type DesktopUpdateChannel = DesktopUpdatePreferences['channel']
 
 /**
@@ -17,7 +17,7 @@ export function nextDesktopUpdateChannel(version: unknown, packagedChannel: unkn
     : null
   const channel = match?.[1] ?? 'latest'
   if (match === null || /^\d+$/u.test(channel) || packagedChannel !== channel) {
-    throw new Error('desktop update: Next channel must match the packaged version')
+    throw /* plain-error: Prebuild metadata must agree before workspace libraries are available. */ new Error('desktop update: Next channel must match the packaged version')
   }
   return channel
 }

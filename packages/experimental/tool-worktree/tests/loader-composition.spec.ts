@@ -1,3 +1,4 @@
+import { createTestAgent } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { execFile } from 'node:child_process'
@@ -17,7 +18,9 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import LlmRuntime, { type ToolCallId } from '@deepseek-ai/dsh-llm'
 import LocalSandbox from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import SessionStore, { type SessionId } from '@deepseek-ai/dsh-session'
+import { type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -55,7 +58,8 @@ describe('worktree tool through real Loader composition', () => {
 
     const modules = new Map<string, unknown>([
       ['@deepseek-ai/dsh-agent', AgentRegistry],
-      ['@deepseek-ai/dsh-session', SessionStore],
+      ['@deepseek-ai/dsh-session-store', SessionStore],
+      ['@deepseek-ai/dsh-session-data-persisted', PersistedSessionDataService],
       ['@deepseek-ai/dsh-session-projection', SessionProjectionRegistry],
 
       ['@deepseek-ai/dsh-system-prompt', SystemPrompt],
@@ -74,7 +78,6 @@ describe('worktree tool through real Loader composition', () => {
     const config = [...modules.keys()].flatMap(name => [
       `- name: 'cordis:${name}'`,
       ...name === '@deepseek-ai/dsh-sandbox-policy' ? ['  config:', '    mode: danger-full-access'] : [],
-      ...name === '@deepseek-ai/dsh-agent-loop' ? ['  config:', '    agents: []'] : [],
     ]).join('\n') + '\n'
     const configPath = join(root, 'cordis.yml')
     await writeFile(configPath, config)
@@ -86,7 +89,7 @@ describe('worktree tool through real Loader composition', () => {
     await context.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(configPath).href } })
     await context.loader.await()
 
-    const agent = await context.agentLoop.create(brandString<SessionId>('worktree-loader'), {}, { cwd: repository })
+    const agent = await createTestAgent(context, brandString<SessionId>('worktree-loader'), {}, { cwd: repository })
     const enter = (args: { name?: string; from?: string }, agentValue?: typeof agent) => executeToolFixture(context!, {
       name: 'enter_worktree', callId: brandString<ToolCallId>(`enter-${args.name ?? 'generated'}`), arguments: args,
       signal: new AbortController().signal,

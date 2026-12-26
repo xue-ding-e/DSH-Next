@@ -3,7 +3,9 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -31,11 +33,12 @@ function appendTurn(session: Session, turn: number, prompt: string, answer: stri
 async function harness() {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
-  await ctx.plugin(AgentRegistry)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(AgentRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  installSessionReadTestServices(ctx)
+  await installSessionReadTestServices(ctx)
   ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [] } as never)
   ctx.provide('llm', {
     listProviders: () => [{ id: 'fixture' }],
@@ -45,7 +48,7 @@ async function harness() {
     currentSelection: () => ({ provider: 'fixture', model: 'fixture-model' }),
     saveSelection: () => Promise.resolve(),
   } as never)
-  const session = ctx.sessions.create(SessionId('edit-session'), { meta: { cwd: '/workspace' } })
+  const session = await createLiveSession(ctx, { id: SessionId('edit-session'), meta: { cwd: '/workspace' } })
   const sent: Parameters<Agent['send']>[3][] = []
   const agent = {
     id: session.id,
@@ -66,6 +69,7 @@ async function harness() {
     followup: vi.fn(), steer: vi.fn(), inject: vi.fn(), cancel: vi.fn(),
     runMaintenance: async <T>(operation: (signal: AbortSignal) => Promise<T>) => operation(new AbortController().signal),
     whenIdle: () => Promise.resolve(),
+    wake: vi.fn(),
     model: {
       current: () => ({ provider: 'fixture', model: 'fixture-model' }),
       select: vi.fn(),
@@ -75,8 +79,10 @@ async function harness() {
     resolveAgent: () => Promise.resolve({ agent }),
     serializeImageAdmission: (_agent: Agent, operation: () => Promise<unknown>) => operation(),
   } as never as ApiSessionAgentController
-  ctx.agents.register(agent)
-  return { ctx, session, controller: new SessionCommandController(ctx, agents, '/workspace'), sent }
+  ctx.agents.enter(agent)
+  const controller = new SessionCommandController(ctx, agents, '/workspace')
+  await controller.initialize()
+  return { ctx, session, controller, sent }
 }
 
 function request(messageSeq: number): SessionEditRequest {

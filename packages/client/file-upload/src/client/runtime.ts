@@ -1,17 +1,18 @@
 /** Background browser upload implementation for Blob and byte-stream bodies. */
 
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { FileAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment/types'
 import { bytesToBase64 } from '@deepseek-ai/dsh-util-crypto'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
-import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import type { RemoteResult, TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
+// Merges the generated `fileUploads` namespace into the Remote face.
+import type {} from '@deepseek-ai/dsh-client-file-upload/remote'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { MessageId } from '@deepseek-ai/dsh-llm/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { FILE_UPLOAD_ROUTE, QUEUED_FILE_ROUTE } from '../protocol.ts'
-import type {
-  ClientFileUploadHooks, EncodedFileUploadRequest, FileUploadFetch, FileUploadValue, ImageUploadValue,
-} from '../types.ts'
+import type { ClientFileUploadHooks, FileUploadFetch, FileUploadValue, ImageUploadValue } from '../types.ts'
 import type { FileUploadBody, FileUploadService } from './contract.ts'
 
 interface FileUploadRequest {
@@ -28,16 +29,8 @@ interface FileUploadResponse {
   readonly body: string
 }
 
-interface FileUploadRemoteContext extends Context {
-  readonly remote: {
-    readonly fileUploads: {
-      upload(
-        sessionId: SessionId,
-        request: EncodedFileUploadRequest,
-        signal?: AbortSignal,
-      ): Promise<RemoteResult<FileUploadValue>>
-    }
-  }
+type FileUploadRemoteContext = Context & {
+  readonly remote: Pick<TypertClientRemote, 'fileUploads'>
 }
 
 interface UploadWorkerStart {
@@ -186,7 +179,7 @@ export class FileUploadRuntime extends Service implements FileUploadService {
    * @returns original file bytes and name, or rejection without queue mutation.
    */
   async readQueuedFile(sessionId: SessionId, itemId: MessageId, attachment: FileAttachmentRef, signal?: AbortSignal, recallRequestId?: Branded<'session-request-id'>): Promise<File> {
-    if (!Number.isSafeInteger(attachment.bytes) || attachment.bytes < 0) throw new Error('Invalid queued file size')
+    if (!Number.isSafeInteger(attachment.bytes) || attachment.bytes < 0) throw new HarnessError('Invalid queued file size', 'QUEUED_FILE_SIZE_INVALID')
     signal?.throwIfAborted()
     const query = new URLSearchParams({ sessionId, itemId, attachmentId: attachment.attachmentId })
     if (recallRequestId !== undefined) query.set('recallRequestId', recallRequestId)
@@ -195,12 +188,12 @@ export class FileUploadRuntime extends Service implements FileUploadService {
     })
     if (!response.ok || response.body === null) {
       await response.body?.cancel()
-      throw new Error('Queued file is no longer available')
+      throw new HarnessError('Queued file is no longer available', 'QUEUED_FILE_UNAVAILABLE')
     }
     const length = response.headers.get('content-length')
     if (length !== null && Number(length) !== attachment.bytes) {
       await response.body.cancel()
-      throw new Error('Queued file size changed')
+      throw new HarnessError('Queued file size changed', 'QUEUED_FILE_SIZE_MISMATCH')
     }
     const reader = response.body.getReader()
     const abort = (): void => {
@@ -219,10 +212,10 @@ export class FileUploadRuntime extends Service implements FileUploadService {
         signal?.throwIfAborted()
         if (chunk.done) break
         bytes += chunk.value.byteLength
-        if (bytes > attachment.bytes) throw new Error('Queued file exceeds its stored size')
+        if (bytes > attachment.bytes) throw new HarnessError('Queued file exceeds its stored size', 'QUEUED_FILE_SIZE_MISMATCH')
         chunks.push(new Uint8Array(chunk.value))
       }
-      if (bytes !== attachment.bytes) throw new Error('Queued file is incomplete')
+      if (bytes !== attachment.bytes) throw new HarnessError('Queued file is incomplete', 'QUEUED_FILE_SIZE_MISMATCH')
       complete = true
       // FileAttachmentRef does not preserve a browser MIME; do not invent one.
       return new File(chunks, attachment.name, { type: 'application/octet-stream' })

@@ -70,7 +70,7 @@ The community V4 reader can read the recorded message text without interpreting 
 <a id="verification"></a>
 ## Verification
 
-The [canonical envelope tests](../../packages/core/session/tests/canonical-envelopes.spec.ts), [inbox tests](../../packages/core/agent-loop/tests/inbox.spec.ts), and [JSONL system admission tests](../../packages/session/session-persistence-jsonl/tests/system-rebuild-admission.spec.ts) passed 269 tests on Windows. The [persistence history tests](../../scripts/persistence-changes.spec.ts) exercise retained references, explicit merges, and rejection of incorrect parent digests.
+The [canonical envelope tests](../../packages/core/session-store/tests/canonical-envelopes.spec.ts), [inbox tests](../../packages/core/agent-loop/tests/inbox.spec.ts), and [JSONL system admission tests](../../packages/session/session-persistence-jsonl/tests/system-rebuild-admission.spec.ts) passed 269 tests on Windows. The [persistence history tests](../../scripts/persistence-changes.spec.ts) exercise retained references, explicit merges, and rejection of incorrect parent digests.
 
 <a id="dev-note"></a>
 ## Dev Note

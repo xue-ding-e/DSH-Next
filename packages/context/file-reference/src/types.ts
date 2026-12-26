@@ -1,3 +1,4 @@
+import type {} from '@deepseek-ai/dsh-typert-protocol'
 /**
  * Public file-reference discovery and mention-token records. This module contains types only so
  * generated Remote clients can consume it without Host runtime code.
@@ -20,4 +21,11 @@ export interface FileReferenceCandidate {
   path: string
   /** Directories keep completion open; files finish the mention. */
   kind: 'file' | 'directory'
+}
+
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface RemoteErrorDetailsMap {
+    /** The requested path is unavailable in either authorized discovery scope. */
+    'file-reference/unavailable': Record<string, never>
+  }
 }

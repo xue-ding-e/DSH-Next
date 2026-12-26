@@ -21,7 +21,7 @@ import {
   resolveWindowsUpdatePublisher,
   scrubWindowsSigningEnvironment,
 } from './windows-sign.mjs'
-import { isNextDesktopPackage } from './next-package-environment.mjs'
+import { assertNextDesktopTarget, isNextDesktopPackage } from './next-package-environment.mjs'
 import { ensureNextAppUpdateConfig } from './next-app-update-config.mjs'
 import { NEXT_DESKTOP_IDENTITY } from '../src/next-distribution.ts'
 import {
@@ -31,7 +31,7 @@ import {
 import { resolveDesktopBuildCommit } from './desktop-build-commit.mjs'
 import { desktopBuildVersionChannel, resolveDesktopBuildVersion } from './desktop-build-version.mjs'
 import { resolveDesktopPolicyEnvironment } from './desktop-policy-environment.mjs'
-import { desktopArtifactOutput, desktopTargetBuildPaths, resolveDesktopBuildTarget } from './desktop-build-paths.mjs'
+import { desktopArtifactOutput, desktopTargetBuildPaths, desktopTargetPlatform, resolveDesktopBuildTarget } from './desktop-build-paths.mjs'
 import { installWindowsDirectoryInstaller } from './windows-directory-installer.mjs'
 import { preserveWindowsRuntimeSignature, signWindowsCode } from './windows-runtime-signature.mjs'
 import { prepareWindowsAsarUnpack, verifyWindowsAsarUnpack } from './windows-asar-unpack.mjs'
@@ -58,9 +58,9 @@ export function createElectronBuilderConfig(
 ) {
   const next = isNextDesktopPackage(env)
   const appId = resolveDesktopAppId(env)
-  const targetPlatform = env.DSH_DESKTOP_TARGET_PLATFORM
-  const resolvedPlatform = targetPlatform ?? hostPlatform
-  const resolvedArch = env.DSH_DESKTOP_TARGET_ARCH ?? hostArch
+  const target = resolveDesktopBuildTarget(env, hostPlatform, hostArch)
+  if (next) assertNextDesktopTarget(target)
+  const { platform: resolvedPlatform, arch: resolvedArch } = desktopTargetPlatform(target)
   if (env.DSH_DESKTOP_UNSIGNED !== undefined && !['0', '1'].includes(env.DSH_DESKTOP_UNSIGNED)) {
     throw new Error('desktop package: DSH_DESKTOP_UNSIGNED must be 0 or 1')
   }
@@ -70,25 +70,28 @@ export function createElectronBuilderConfig(
     throw new Error('desktop package: DSH_DESKTOP_MACOS_SKIP_NOTARIZATION must be 0 or 1')
   }
   if (skipNotarization && (unsigned || resolvedPlatform !== 'darwin')) throw new Error('Skipping notarization requires a signed macOS build')
-  const packagesMacOS = targetPlatform === 'darwin' || (targetPlatform === undefined && hostPlatform === 'darwin')
+  const packagesMacOS = resolvedPlatform === 'darwin'
   const packagesWindows = resolvedPlatform === 'win32'
-  const policy = next || (packagesMacOS && unsigned) ? undefined : resolveDesktopPolicyEnvironment(env)
+  const policy = next || (!packagesWindows && unsigned) ? undefined : resolveDesktopPolicyEnvironment(env)
   if (resolvedPlatform === 'win32') installWindowsDirectoryInstaller()
   const macOSSigning = packagesMacOS && !unsigned ? resolveMacOSSigningEnvironment(env) : undefined
   if (packagesMacOS && !unsigned && !skipNotarization) resolveMacOSNotarizationEnvironment(env)
-  const buildPaths = desktopTargetBuildPaths(resolveDesktopBuildTarget(env, hostPlatform, hostArch), env)
+  const buildPaths = desktopTargetBuildPaths(target, env)
   const output = desktopArtifactOutput(buildPaths, { unsigned, skipNotarization })
   let primaryRuntimeDestination
   let dshDestination
   let windowsCode = []
   const receiverBase = `lib/native/${resolvedPlatform}-${resolvedArch}/frame-forwarding`
-  const unpack = [`${receiverBase}.json`, '**/*.{node,dylib,dll,so,exe}', '**/*.so.*', '**/spawn-helper', '**/@vscode/ripgrep-*/bin/rg',
+  const unpack = [`${receiverBase}.json`, '**/*.{node,dylib,dll,so,exe}', '**/*.so.*', '**/spawn-helper', '**/@deepseek-ai/node-addon-system-linux-x64/bin/landlock-run', '**/@vscode/ripgrep-*/bin/rg',
     `**/node_modules/@deepseek-ai/libreoffice-kit-${resolvedPlatform}-${resolvedArch}/**/*`,
-    // LaunchServices opens the Computer Use helper as an application, so every file of its bundles stays on disk.
-    // Both architectures ship: they form one notarized payload whose manifest staging verifies as a whole.
+    // LaunchServices needs the complete Computer Use application on disk for the selected architecture.
     '**/node_modules/@deepseek-ai/dsh-cua-macos/native/bin/**/*',
-    // The .NET apphost loads runtime configuration and assemblies from its physical directory.
-    ...(packagesWindows ? [`**/node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-${resolvedArch}/**/*`] : [])]
+    // Windows starts the Computer Use helper from its publish directory, where the executable reads the
+    // configuration files beside it from disk. ASAR entries are invisible to that process.
+    '**/node_modules/@deepseek-ai/dsh-cua-windows/native/bin/**/*',
+    // The animator reads the files its build leaves beside it from disk: the border shader on macOS, and its
+    // configuration file on Windows.
+    '**/node_modules/@deepseek-ai/dsh-cua-animations/native/bin/**/*']
   const windowsSigner = packagesWindows && !unsigned
     ? createWindowsTokenSigner({
         certificateFile: env.DSH_DESKTOP_WINDOWS_CER_FILE,
@@ -115,9 +118,14 @@ export function createElectronBuilderConfig(
   const productVersion = JSON.parse(readFileSync(fileURLToPath(new URL('../../../package.json', import.meta.url)), 'utf8')).version
   const buildVersion = resolveDesktopBuildVersion(env, productVersion)
   // GitHub feeds match Next's version field; official feeds use the operator's channel.
-  const update = next
-    ? { channel: desktopBuildVersionChannel(buildVersion) }
-    : unsigned ? undefined : resolveDesktopAutoUpdateConfig(env, resolvedPlatform, resolvedArch)
+  const officialUpdate = next || unsigned ? undefined : resolveDesktopAutoUpdateConfig(env, resolvedPlatform, resolvedArch)
+  const update = next ? { channel: desktopBuildVersionChannel(buildVersion) } : officialUpdate
+  let publish = null
+  if (next) {
+    publish = [{ provider: 'github', owner: 'xue-ding-e', repo: 'DSH-Next', releaseType: 'prerelease', channel: update.channel }]
+  } else if (officialUpdate !== undefined) {
+    publish = [{ provider: 'generic', url: officialUpdate.publicUrl, channel: officialUpdate.channel }]
+  }
   const packaged = resolveDesktopBuildCommit(env)
   return {
     appId,
@@ -283,7 +291,13 @@ export function createElectronBuilderConfig(
       },
       target: ['nsis'],
     },
+    // The static AppImage runtime avoids libfuse2. Recheck first launch as a regular user after upgrades.
+    ...(resolvedPlatform === 'linux' ? { toolsets: { appimage: '1.0.3' } } : {}),
     linux: {
+      syncDesktopName: true,
+      executableName: 'deepseek-harness',
+      executableArgs: [],
+      icon: fileURLToPath(new URL('../resources/icon-windows.png', import.meta.url)),
       category: 'Development',
       target: ['AppImage'],
     },
@@ -301,8 +315,6 @@ export function createElectronBuilderConfig(
       differentialPackage: true,
     },
     detectUpdateChannel: false,
-    publish: update === undefined ? null : next
-      ? [{ provider: 'github', owner: 'xue-ding-e', repo: 'DSH-Next', releaseType: 'prerelease', channel: update.channel }]
-      : [{ provider: 'generic', url: update.publicUrl, channel: update.channel }],
+    publish,
   }
 }

@@ -8,7 +8,6 @@
     "src"
   ],
   "references": [
-    { "path": "../ui-permission-presets" },
     {
       "path": "../../../vendor/cordis"
     },
@@ -17,6 +16,9 @@
     },
     {
       "path": "../ui-renderer"
+    },
+    {
+      "path": "../ui-slots"
     },
     {
       "path": "../ui-workspace/tsconfig.client.json"

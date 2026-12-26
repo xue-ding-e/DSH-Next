@@ -112,6 +112,12 @@ export interface AuthenticationProvider {
   /** Exact provider-owned browser Peer eligible for browser-only capabilities after credential verification. */
   readonly browserPeer?: PeerScope
   /**
+   * Check a provider with separate browser logins after it has authenticated this Peer.
+   * @param peer - exact Peer returned by this verifier.
+   * @returns whether the browser login still owns this Peer.
+   */
+  ownsBrowserPeer?(peer: PeerScope): boolean
+  /**
    * Verify one request using this implementation's credentials.
    * @param request - current request headers and cancellation facts.
    * @returns a provider-owned Peer, or undefined to try the next provider.
@@ -150,7 +156,11 @@ export interface ConnectionFetchRoute {
   readonly path: string
   /** Methods this route owns. Other methods continue through normal shared-channel dispatch. */
   readonly methods: readonly ConnectionFetchMethod[]
-  /** Buffered requests obey the configured JSON cap; streaming requests arrive with backpressure and no aggregate cap. */
+  /**
+   * Buffered requests obey the configured JSON cap; streaming requests arrive
+   * with backpressure and no aggregate cap. GET and HEAD requests never carry
+   * a request body in either mode.
+   */
   readonly requestBody: ConnectionRequestBodyMode
   /**
    * Handle one request after the physical carrier has applied its trust and

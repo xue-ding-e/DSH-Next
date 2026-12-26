@@ -29,7 +29,7 @@ export function canEditUserMessage(message: UserMessageNode | SteeringMessageNod
  * @returns one editor-owned submission transaction.
  */
 export function createUserMessageEdit(deps: EditDependencies, message: UserMessageNode): UserMessageEdit {
-  if (!canEditUserMessage(message)) throw new Error('ui-chat: this message cannot be edited without losing content')
+  if (!canEditUserMessage(message)) throw /* plain-error: Only messages accepted by canEditUserMessage reach the transaction. */ new Error('ui-chat: this message cannot be edited without losing content')
   let accepted = false
   let inFlight: Promise<UserMessageEditResult> | undefined
   const submit = async (text: string, signal: AbortSignal): Promise<UserMessageEditResult> => {

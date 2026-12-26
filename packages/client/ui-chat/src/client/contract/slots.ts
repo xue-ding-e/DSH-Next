@@ -68,6 +68,12 @@ export interface AssistantActionOwnerProps {
   messageId: MessageId
 }
 
+/** Owner currency of durable user-message actions. */
+export interface UserActionOwnerProps {
+  /** Durable identity of the message; a synthetic projection without one offers no actions. */
+  messageId: MessageId
+}
+
 /** Stable quota failure codes retained in the Session log; both raise the frame-wide notice. */
 export type QuotaNoticeCode = 'QUOTA' | 'ACCOUNT_QUOTA'
 
@@ -209,6 +215,7 @@ export interface ChatNodeHookContext {
   readonly turnData: ConversationLocationDataStore<ConversationTurnDataMap> | undefined
   readonly disclosureReset: ObservableSnapshot<number>
   readonly useGroupAction: UseGroupAction
+  readonly usePresentation: UsePresentation
 }
 
 /** Slot-level Hook factories for keyed Chat renderers. */
@@ -217,21 +224,23 @@ export interface ChatNodeInjected {
     turnData: SlotHookFactory<'conversation.chat.node', UseChatNodeTurnData>
     disclosure: SlotHookFactory<'conversation.chat.node', UseDisclosure>
     groupAction: SlotHookFactory<'conversation.chat.node', UseGroupAction>
+    /** Live work-details policy, for renderers whose presentation depends on the mode. */
+    presentation: SlotHookFactory<'conversation.chat.node', UsePresentation>
   }
 }
 
-/** One confirmed replacement's settlement; uncertain sends retry the same request and text. */
+/** The Host admits an edit only while the selected message remains the latest human input. */
 export type UserMessageEditResult =
   | { readonly kind: 'sent' }
-  | { readonly kind: 'failed'; readonly reason: 'retry' | 'uncertain-send' | 'uncertain-fork' }
+  | { readonly kind: 'failed'; readonly reason: 'retry' | 'uncertain-send' }
 
 /** Local edit transaction, retained until cancellation or a successful send. */
 export interface UserMessageEdit {
   /**
-   * Fork before the original message and submit its replacement.
+   * Replace the original prompt in the same Session.
    * @param text - complete edited text; non-text content remains owned by the transaction.
-   * @param signal - editor lifetime and submission cancellation; cancellation suppresses navigation.
-   * @returns settlement; failures retain any created child and request identity for safe retry.
+   * @param signal - editor lifetime and submission cancellation.
+   * @returns submission outcome. A lost response keeps the draft locked to its original message.
    */
   submit(text: string, signal: AbortSignal): Promise<UserMessageEditResult>
 }
@@ -307,14 +316,6 @@ export interface TurnProcessOwnerProps {
   setOpen(open: boolean): void
 }
 
-/** Shared presentation policy source for renderers that depend on the work-details mode. */
-export interface PresentationInjected {
-  hooks: {
-    /** Live presentation policy derived from the accepted work-details mode. */
-    presentation: ObservableSnapshot<ChatPresentationPolicy>
-  }
-}
-
 /** Full props of one keyed Chat renderer. */
 export type ChatNodeViewProps<Kind extends ChatNodeKind = ChatNodeKind> =
   PropsRuntime<'conversation.chat.node', Kind> & PropsLocale<'chat'> & PropsRenderFactories
@@ -385,7 +386,7 @@ export interface ChatViewInjected {
     read: () => ChatScrollPosition | null
   }
   forkAt: (seq: number) => void
-  /** Prepare a local edit without creating a branch; submission owns fork, send, and guarded navigation. */
+  /** Prepare a same-Session edit for the latest recorded human prompt. */
   editUserMessage: ChatNodeOwnerProps['editUserMessage']
 }
 
@@ -540,6 +541,12 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
      * shown only on hover or focus visible while its action runs.
      */
     'conversation.chat.assistant-actions': { kind: 'list'; scope: 'session'; owner: AssistantActionOwnerProps }
+    /**
+     * Ordered actions for one durable user message. Each entry receives the
+     * message id; a fresh `id` adds an action and reusing one replaces that
+     * entry. With no entries, the standard action row remains unchanged.
+     */
+    'conversation.chat.user-actions': { kind: 'list'; scope: 'session'; owner: UserActionOwnerProps }
     /**
      * Frame-wide quota notice chain. The Chat-owned host in `shell.overlay`
      * offers the one live notice; the first entry whose selector claims its

@@ -81,6 +81,22 @@ function fixture(channel = 'nightly', version = '1.1.0-alpha.1', discard?: (upda
 
 describe('desktop update coordinator', () => {
   it.each([
+    ['alpha', '0.4.0-beta.1', 'v0.4.0-beta.1', 'error'],
+    ['alpha', '0.4.0', 'v0.4.0', 'error'],
+    ['alpha', '0.4.0-alpha.2.20261226.1', 'v0.4.0-alpha.2.20261226.1', 'available'],
+    ['latest', '0.4.0-alpha.2', 'v0.4.0-alpha.2', 'error'],
+    ['latest', '0.4.0', 'v0.4.0', 'available'],
+    ['rc', '0.4.0-alpha.2', 'v0.4.0-rc.next-alpha.2', 'available'],
+    ['rc', '0.4.0-alpha.2', 'v0.4.0-rc.next-alpha.1', 'error'],
+  ] as const)('checks the Next %s feed against %s from %s', async (channel, version, tag, phase) => {
+    const f = fixture(channel, '0.2.1-rc.3')
+    const info = { version, tag }
+    f.checkForUpdates.mockResolvedValueOnce({ isUpdateAvailable: true, updateInfo: info })
+    expect(await f.coordinator.check()).toMatchObject({ phase })
+    expect(f.downloadUpdate).not.toHaveBeenCalled()
+  })
+
+  it.each([
     ['0.2.2-rc.1.20261105.9', 'idle'],
     ['0.2.2-rc.1.20261105.10', 'idle'],
     ['0.2.2-rc.1.20261105.11', 'available'],
@@ -126,7 +142,7 @@ describe('desktop update coordinator', () => {
     expect(f.beforeRestart).not.toHaveBeenCalled()
     const pending = f.coordinator.install(version)
     const duplicate = f.coordinator.install(version)
-    await vi.waitFor(() => expect(launchCachedNsisUpdate).toHaveBeenCalledOnce())
+    await vi.waitFor(() => { expect(launchCachedNsisUpdate).toHaveBeenCalledOnce() })
     failedLaunch.reject(new Error('Windows refused to launch the installer'))
     expect(await pending).toMatchObject({ phase: 'error', failedOperation: 'install', version })
     expect(await duplicate).toBe(f.coordinator.state)
@@ -323,7 +339,7 @@ it.each([new DesktopUpdatePreparationError('stop-failed', 'private diagnostic'),
 })
 
 
-it.each(['nightly', 'stable'] as const)('accepts newer prereleases on the selected %s channel', async (channel) => {
+it.each(['nightly', 'stable', 'develop'] as const)('accepts newer prereleases on the selected %s channel', async (channel) => {
   const f = fixture(channel, '1.0.0')
   expect(f.updater.channel).toBe(channel)
   expect(f.updater.allowPrerelease).toBe(true)
@@ -335,7 +351,7 @@ it.each(['nightly', 'stable'] as const)('accepts newer prereleases on the select
   }
 })
 
-it.each(['nightly', 'stable'] as const)('rejects older, equal and malformed versions on %s', async (channel) => {
+it.each(['nightly', 'stable', 'develop'] as const)('rejects older, equal and malformed versions on %s', async (channel) => {
   for (const version of ['0.9.0', '1.0.0-rc.1', '1.0.0', 'invalid']) {
     const f = fixture(channel, '1.0.0')
     f.checkForUpdates.mockResolvedValueOnce({ isUpdateAvailable: true, updateInfo: { version } })

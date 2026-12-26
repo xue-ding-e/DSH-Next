@@ -320,7 +320,7 @@ describe('forgePanel lenses over change requests', () => {
   it('reads the new side at the head and the old side at the merge base the provider names', async () => {
     const opened = await bound()
     const mergeBase = vi.fn(async () => MERGE_BASE)
-    Object.assign(opened.provider, { mergeBase })
+    Object.assign(opened.provider.code, { mergeBase })
     opened.provider.texts.set(`${HEAD}:src/a.ts`, 'export const a = 1\n')
     opened.provider.texts.set(`${MERGE_BASE}:src/a.ts`, 'const a = 1\n')
     opened.provider.texts.set(`${HEAD}:src/new.ts`, 'export new\n')
@@ -369,6 +369,27 @@ describe('forgePanel lenses over change requests', () => {
     expect(reads[1]).toBe('src/new.ts old=null new=null')
   })
 
+  it('reads the old side of a change request up to a commit at the merge base with that commit', async () => {
+    const opened = await bound()
+    const written = 'd'.repeat(40)
+    const mergeBase = vi.fn(async () => MERGE_BASE)
+    Object.assign(opened.provider.code, { mergeBase })
+    opened.provider.comparisons.set(`${MERGE_BASE}..${written}`, PATCH)
+    opened.provider.texts.set(`${MERGE_BASE}:src/a.ts`, 'const a = 1\n')
+    opened.provider.texts.set(`${written}:src/a.ts`, 'written\n')
+    const reads: string[] = []
+    const lens = exportsLens(reads)
+    await provideLens(opened.ctx, lens)
+    const commits = { upTo: written }
+    const { files } = await opened.ctx.forgePanel.changeRequestDiff(opened.session, pullUrl(7), commits, signal)
+
+    await frames(opened.ctx, opened.session, { source: { kind: 'change', url: pullUrl(7), commits }, version: lensVersion(files), lens: 'fixture/exports' })
+    expect(reads[0]).toBe('src/a.ts old="const a = 1\\n" new="written\\n"')
+    expect(mergeBase).toHaveBeenLastCalledWith(expect.objectContaining({ number: 7 }), BASE, written, expect.any(AbortSignal))
+    // The lens reads them as the whole change request with that commit as its head.
+    expect(lens.classify.mock.calls[0]?.[0]).toMatchObject({ source: { kind: 'change', headSha: written, commits: null } })
+  })
+
   it('fails reads of an old side the provider cannot locate and retries a failed merge base lookup', async () => {
     const withoutBase = await bound(null)
     await provideLens(withoutBase.ctx, exportsLens())
@@ -382,7 +403,7 @@ describe('forgePanel lenses over change requests', () => {
     const mergeBase = vi.fn()
       .mockResolvedValueOnce({ code: 'unavailable', message: 'compare failed' })
       .mockResolvedValue(MERGE_BASE)
-    Object.assign(flaky.provider, { mergeBase })
+    Object.assign(flaky.provider.code, { mergeBase })
     flaky.provider.texts.set(`${HEAD}:src/a.ts`, 'export const a = 1\n')
     flaky.provider.texts.set(`${MERGE_BASE}:src/a.ts`, 'const a = 1\n')
     await provideLens(flaky.ctx, {

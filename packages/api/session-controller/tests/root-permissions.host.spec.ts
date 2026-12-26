@@ -211,10 +211,10 @@ describe('explicit root permission Remote calls', () => {
     const { ctx, agent, call, primary } = await fixture()
     const preview = await call('prepareRoots', { request: { sessionId: agent.id } }) as RootApprovalPreview
     await call('confirmRoots', { request: { sessionId: agent.id, nonce: preview.nonce } })
-    const imported = ctx.sessions.create(SessionId('imported-approval'), {
-      meta: { cwd: primary }, seed: agent.session.snapshotEvents(),
-    })
-    const fork = ctx.sessions.fork(agent.session, SessionSeq(agent.session.seq - 1), SessionId('forked-approval'))
+    const imported = ctx.sessions.prepare(await ctx.sessionData.create(SessionId('imported-approval'), { cwd: primary }, {
+      seed: agent.session.snapshotEvents(),
+    }), { mode: 'create' })
+    const fork = ctx.sessions.prepare(await agent.session.readonlyView().fork(SessionId('forked-approval'), { at: SessionSeq(agent.session.seq - 1) }), { mode: 'create' })
     const { agent: child } = await ctx.agents.create({ sessionId: SessionId('child-no-grants'),
       meta: { cwd: primary, parentSession: agent.id, origin: 'subagent' } })
     for (const session of [imported, fork, child.session]) {
@@ -256,12 +256,12 @@ describe('explicit root permission Remote calls', () => {
   })
 
   it('does not reuse previews or active grants for replacement Agent and Session instances with the same id', async () => {
-    const { ctx, agent, handle, call, primary } = await fixture()
+    const { ctx, agent, handle, call } = await fixture()
     const initial = await call('prepareRoots', { request: { sessionId: agent.id } }) as RootApprovalPreview
     await call('confirmRoots', { request: { sessionId: agent.id, nonce: initial.nonce } })
     const stale = await call('prepareRoots', { request: { sessionId: agent.id } }) as RootApprovalPreview
     await handle.dispose()
-    const replacement = await ctx.agents.create({ sessionId: agent.id, meta: { cwd: primary }, seed: agent.session.snapshotEvents() })
+    const replacement = await ctx.agents.resume({ resumeSessionId: agent.id })
     expect(replacement.agent).not.toBe(agent)
     expect(replacement.agent.session).not.toBe(agent.session)
     await expect(call('confirmRoots', { request: { sessionId: agent.id, nonce: stale.nonce } })).rejects.toThrow()

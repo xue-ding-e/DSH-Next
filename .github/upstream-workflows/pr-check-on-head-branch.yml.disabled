@@ -8,6 +8,9 @@ permissions:
 concurrency:
   group: pr-check-on-head-branch-${{ github.event.pull_request.number }}
   cancel-in-progress: true
+env:
+  # Legacy TypeScript 6 compiler switch (docs/development.md#typescript-project-layout).
+  DSH_LEGACY_TYPESCRIPT_COMPILER: ${{ vars.DSH_LEGACY_TYPESCRIPT_COMPILER }}
 jobs:
   master:
     name: Master Change

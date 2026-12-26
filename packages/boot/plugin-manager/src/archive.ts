@@ -8,6 +8,10 @@ import { list, type ReadEntry } from 'tar'
 
 const MAX_MANIFEST_BYTES = 1024 * 1024
 
+function invalidArchive(message: string, options?: ErrorOptions): Error {
+  return /* plain-error: the preflight report combines these parser errors before pnpm runs. */ new Error(message, options)
+}
+
 /**
  * pnpm reads the manifest at the package root after removing the first path component, if present.
  * Normalize traversal segments too so multiple candidates for that file are refused.
@@ -29,39 +33,38 @@ export async function readLocalArchiveManifest(
   filename: string, signal?: AbortSignal,
 ): Promise<{ name: string; version: string }> {
   await using file = await open(filename, constants.O_RDONLY | constants.O_NONBLOCK)
-  if (!(await file.stat()).isFile()) throw new Error('Expected a regular archive file.')
+  if (!(await file.stat()).isFile()) throw invalidArchive('Expected a regular archive file.')
   const signature = Buffer.alloc(2)
   await file.read(signature, 0, signature.length, 0)
 
   const chunks: Buffer[] = []
-  let found = false
-  let complete = false
+  const state = { found: false, complete: false }
   const archive = list({
     strict: true,
     brotli: false,
     zstd: false,
     filter: isRootManifest,
     onReadEntry(entry) {
-      if (found) throw new Error('The archive contains multiple root package.json entries.')
+      if (state.found) throw invalidArchive('The archive contains multiple root package.json entries.')
       if (entry.type !== 'File' && entry.type !== 'OldFile') {
-        throw new Error('The archive root package.json must be a regular file.')
+        throw invalidArchive('The archive root package.json must be a regular file.')
       }
       if (entry.size > MAX_MANIFEST_BYTES) {
-        throw new Error(`The archive package.json exceeds ${MAX_MANIFEST_BYTES} bytes.`)
+        throw invalidArchive(`The archive package.json exceeds ${MAX_MANIFEST_BYTES} bytes.`)
       }
-      entry.on('data', chunk => { chunks.push(chunk) })
-      found = true
+      entry.on('data', (chunk) => { chunks.push(chunk) })
+      state.found = true
     },
   })
   archive.on('ignoredEntry', (entry: ReadEntry) => {
     if (entry.meta || isRootManifest(entry.path)) {
-      throw new Error('The archive contains an unsupported manifest entry or tar header.')
+      throw invalidArchive('The archive contains an unsupported manifest entry or tar header.')
     }
   })
-  archive.once('eof', () => { complete = true })
+  archive.once('eof', () => { state.complete = true })
   const parse = async (body: AsyncIterable<Buffer>): Promise<void> => {
     for await (const chunk of body) {
-      if (!complete) archive.write(chunk)
+      if (!state.complete) archive.write(chunk)
     }
     archive.end()
   }
@@ -71,18 +74,18 @@ export async function readLocalArchiveManifest(
   } else {
     await pipeline(body, parse, { signal })
   }
-  if (!complete) throw new Error('The tar archive is truncated.')
-  if (!found) throw new Error('The archive has no root package.json.')
+  if (!state.complete) throw invalidArchive('The tar archive is truncated.')
+  if (!state.found) throw invalidArchive('The archive has no root package.json.')
   let value: unknown
   try {
     value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
   } catch (cause) {
-    throw new Error('The archive package.json must be valid UTF-8 JSON.', { cause })
+    throw invalidArchive('The archive package.json must be valid UTF-8 JSON.', { cause })
   }
   if (typeof value !== 'object' || value === null
     || !('name' in value) || typeof value.name !== 'string' || value.name.trim() === ''
     || !('version' in value) || typeof value.version !== 'string' || value.version.trim() === '') {
-    throw new Error('The archive package.json must declare a nonempty name and version.')
+    throw invalidArchive('The archive package.json must declare a nonempty name and version.')
   }
   return { ...value, name: value.name, version: value.version }
 }

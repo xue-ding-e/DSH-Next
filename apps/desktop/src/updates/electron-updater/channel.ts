@@ -3,7 +3,7 @@ import type { AppUpdater } from 'electron-updater'
 
 /**
  * Select an operator-managed or GitHub version channel while preventing downgrades.
- * Official nightly/stable feeds accept prereleases; GitHub latest remains stable-only.
+ * Official stable, develop and nightly feeds accept prereleases; GitHub latest remains stable-only.
  * @param updater - Updater whose prior operations have settled.
  * @param channel - Selected distribution channel.
  */

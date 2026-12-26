@@ -8,6 +8,7 @@
     "src"
   ],
   "references": [
+    { "path": "../../host/directory-picker-auto/tsconfig.client.json" },
     { "path": "../resources" },
     { "path": "../ui-workspace/tsconfig.client.json" },
     { "path": "../../api/workspace-controller/tsconfig.client.json" },
@@ -26,7 +27,7 @@
       "path": "../store"
     },
     {
-      "path": "../ui-commands"
+      "path": "../commands"
     },
     {
       "path": "../ui-conversation/tsconfig.client.json"
@@ -41,7 +42,7 @@
       "path": "../ui-session"
     },
     {
-      "path": "../ui-input-trigger"
+      "path": "../input-trigger"
     },
     {
       "path": "../ui-slots"

@@ -105,10 +105,14 @@ export class MailboxSelectionRegistry {
     if (operation.action === 'send' && (operation.requestId.length === 0 || operation.requestId.length > 256
       || Buffer.byteLength(operation.text, 'utf8') > 16_384)) throw new MailboxError('denied')
     if (operation.action === 'ack' && (!operation.id || operation.id.length > 256)) throw new MailboxError('denied')
-    const selection = operation.action === 'send' && grant.route.action === 'send'
-      ? { ...grant.route, requestId: operation.requestId, text: operation.text }
-      : operation.action === 'ack' ? { action: 'ack' as const, target: grant.route.target, id: brandString<MailboxId>(operation.id) }
-        : { action: 'inbox' as const, target: grant.route.target }
+    let selection: Parameters<HostMailboxAdapter['selections']['issue']>[1]
+    if (operation.action === 'send' && grant.route.action === 'send') {
+      selection = { ...grant.route, requestId: operation.requestId, text: operation.text }
+    } else if (operation.action === 'ack') {
+      selection = { action: 'ack', target: grant.route.target, id: brandString<MailboxId>(operation.id) }
+    } else {
+      selection = { action: 'inbox', target: grant.route.target }
+    }
     const token = this.adapter.selections.issue(ctx, selection, grant.cancel.signal, grant.expires)
     const key = randomUUID()
     this.selections.set(key, { grant, token })

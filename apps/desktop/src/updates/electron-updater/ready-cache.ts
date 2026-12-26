@@ -110,7 +110,7 @@ async function inspectCache(
     return {
       kind: 'signature-failed',
       error: new HarnessError('Windows update cache failed publisher verification', 'DESKTOP_UPDATE_CACHE_INVALID_SIGNATURE',
-        { cause: new Error(signatureFailure) }),
+        { cause: signatureFailure }),
     }
   }
   return { kind: 'verified', file }

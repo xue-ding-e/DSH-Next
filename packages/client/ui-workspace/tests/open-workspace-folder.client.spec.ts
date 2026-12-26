@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { it } from 'vitest'
 import { createWorkspaceFolderOpener } from '../src/client/open-workspace-folder.ts'
-import type { WorkspaceId, WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type { EnvironmentId, WorkspaceId, WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 
 const id = 'clicked' as WorkspaceId
 const settle = () => new Promise(resolve => setTimeout(resolve, 0))
 function fixture(path = '/projects/中文 folder,= & $()') {
-  const workspace = { workspaceId: id, path, title: 'Clicked', sessionIds: [], createdAt: '2026-10-27T00:00:00Z', updatedAt: '2026-10-27T00:00:00Z' }
+  const workspace = { workspaceId: id, defaultEnvironmentId: 'env' as EnvironmentId, path, title: 'Clicked', sessionIds: [], createdAt: '2026-10-27T00:00:00Z', updatedAt: '2026-10-27T00:00:00Z' }
   let snapshot: Pick<WorkspaceSnapshot, 'phase' | 'state' | 'items'> = { phase: 'ready', state: 'idle', items: [workspace] }
   let lifetime = new AbortController()
   const opened: string[] = []
@@ -91,8 +91,9 @@ for (const change of ['deleted', 'path', 'pending'] as const) {
   it(`refuses ${change} workspace while checking the desktop`, async () => {
     const f = fixture()
     f.remote.canOpenWorkspacePath = async () => {
+      const path = change === 'path' ? '/changed' : f.workspace.path
       f.change({ phase: change === 'pending' ? 'pending' : 'ready', state: 'idle',
-        items: change === 'deleted' ? [] : [{ ...f.workspace, path: change === 'path' ? '/changed' : f.workspace.path }] })
+        items: change === 'deleted' ? [] : [{ ...f.workspace, path }] })
       return { ok: true, value: true }
     }
     f.open(id)

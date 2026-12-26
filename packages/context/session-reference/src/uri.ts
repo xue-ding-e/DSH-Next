@@ -1,25 +1,12 @@
-/** Browser-safe canonical session URI and inline mention encoding. */
+/** Canonical session URI decoding and inline mention parsing. */
 
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId as SessionIdType } from '@deepseek-ai/dsh-session/types'
 import { SessionReferenceError } from './config.ts'
+import { encodeSessionReferenceUri, SESSION_REFERENCE_SCHEME } from './grammar.ts'
 import type { SessionReferenceInput } from './types.ts'
 
-/** URI scheme reserved for DeepSeek Harness session snapshots. */
-export const SESSION_REFERENCE_SCHEME = 'dsh-session:'
-
-/**
- * Encode any JavaScript session-id string as a canonical lossless URI.
- * @param sessionId - opaque session id to serialize.
- * @returns canonical `dsh-session:` URI.
- */
-export function encodeSessionReferenceUri(sessionId: SessionIdType): string {
-  const bytes = new TextEncoder().encode(JSON.stringify(sessionId))
-  let binary = ''
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  const payload = btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '')
-  return `${SESSION_REFERENCE_SCHEME}${payload}`
-}
+export { encodeSessionReferenceUri, formatSessionReferenceMention, SESSION_REFERENCE_SCHEME } from './grammar.ts'
 
 /**
  * Decode and canonicalize one session-reference URI.
@@ -43,16 +30,6 @@ export function decodeSessionReferenceUri(uri: string): SessionIdType {
   } catch (error: unknown) {
     throw invalidUri(uri, error)
   }
-}
-
-/**
- * Render a host-neutral Markdown mention carrying the canonical URI.
- * @param reference - structured id and optional display label.
- * @returns escaped `@[label](uri)` mention.
- */
-export function formatSessionReferenceMention(reference: SessionReferenceInput): string {
-  const label = escapeLabel(reference.label ?? reference.sessionId)
-  return `@[${label}](${encodeSessionReferenceUri(reference.sessionId)})`
 }
 
 /** Result of extracting canonical mentions from plain text. */
@@ -89,10 +66,6 @@ export function parseSessionReferenceText(text: string): ParsedSessionReferenceT
     return `@${label}`
   })
   return { text: rendered, references }
-}
-
-function escapeLabel(label: string): string {
-  return label.replace(/[\\\]]/gu, match => `\\${match}`)
 }
 
 function unescapeLabel(label: string): string {

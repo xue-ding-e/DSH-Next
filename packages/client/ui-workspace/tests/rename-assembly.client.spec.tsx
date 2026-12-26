@@ -48,7 +48,7 @@ async function createRuntime(): Promise<SlotTestRuntime> {
   // for ui-workspace's inject to settle.
   const directoryPicker = {}
   runtime.remote.provideNamespaces({ directoryPicker })
-  runtime.ctx.provide('remote.session', {
+  runtime.ctx.provide('remote:session', {
     canOpenWorkspacePath: async () => ({ ok: true as const, value: false }),
     openWorkspacePath: async () => ({ ok: true as const, value: { opened: true as const } }),
   } as never)
@@ -64,7 +64,7 @@ type FrameProps = PropsRenderSlots<'sidebar.workspaces' | 'shell.overlay'>
 function SidebarFrame({ renderSlot }: FrameProps) {
   return (
     <>
-      {renderSlot('sidebar.workspaces', { wide: true, expandSidebar: () => {} }, { hookContext: SECTION_HOOK_CONTEXT })}
+      {renderSlot('sidebar.workspaces', { wide: true, collapsed: false, expandSidebar: () => {} }, { hookContext: SECTION_HOOK_CONTEXT })}
       {renderSlot('shell.overlay', {})}
     </>
   )

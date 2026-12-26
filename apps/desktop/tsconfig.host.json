@@ -9,7 +9,7 @@
   ],
   "references": [
     {
-      "path": "../../packages/client/ui-user-questions"
+      "path": "../../packages/client/ui-user-questions/tsconfig.host.json"
     },
     {
       "path": "../desktop-host"
@@ -46,6 +46,9 @@
     },
     {
       "path": "../../packages/boot/plugin-manager"
+    },
+    {
+      "path": "../../packages/credentials/credentials-local"
     },
     {
       "path": "../../packages/util/file-drag"

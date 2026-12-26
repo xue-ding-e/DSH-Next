@@ -170,13 +170,13 @@ describe('historical persistence snapshot parsing', () => {
     expect(parseHistoricalPersistenceSnapshot(encodePersistenceSnapshot(complete))).toEqual(complete)
   })
 
-  it.each([':8', ':8:3', '#L8', '#L8-L12'])('rejects source coordinates %s only in historical inventories', (suffix) => {
+  it.each([':8', ':8:3', '#L8', '#L8-L12'])('rejects source coordinates %s in both current and historical inventories', (suffix) => {
     const snapshot = historicalSurface('required')
     const root = snapshot.roots[0]!
     const sources = [`packages/core/example/src/types.ts${suffix}`]
     const complete = { ...snapshot, types: [{ schema: root.schema, digest: root.digest, names: [], sources }] }
-    expect(() => parseHistoricalPersistenceSnapshot(encodePersistenceSnapshot(complete))).toThrow('historical schema sources must omit line numbers')
-    expect(parsePersistenceSnapshot(encodePersistenceSnapshot(complete))).toEqual(complete)
+    expect(() => parseHistoricalPersistenceSnapshot(encodePersistenceSnapshot(complete))).toThrow('schema sources must omit line numbers')
+    expect(() => parsePersistenceSnapshot(encodePersistenceSnapshot(complete))).toThrow('schema sources must omit line numbers')
   })
 
   it('admits optional surface operations only through the historical parser', () => {
@@ -237,7 +237,7 @@ describe('accepted persistence baseline', () => {
     const current = inventory({ value: 'number' }, 4)
     finalize(root, current)
     const metadata = { ...current, roots: [...current.roots].reverse(), types: [{
-      ...current.roots[2]!, names: ['RenamedAlias'], sources: ['packages/example/src/types.ts:99'],
+      ...current.roots[2]!, names: ['RenamedAlias'], sources: ['packages/example/src/moved.ts'],
     }].map(({ schema, digest, names, sources }) => ({ schema, digest, names, sources })) }
     commitCurrent(root, metadata)
     expect(runPersistenceChanges(['--check'], root, () => metadata)).toContain('roots match')
@@ -777,9 +777,13 @@ describe('persistence changes current-tree commands', () => {
     expect(check()).toContain('retained record digest mismatch')
     writeFileSync(manifestPath, JSON.stringify(manifest))
 
-    const next = { ...current, roots: current.roots.map(root => root.key === 'event:example/value'
-      ? typeRoot(root.key, { value: 'number', 'left?': 'number', 'right?': 'boolean', 'later?': 'string', 'next?': 'number' })
-      : root.key === 'SessionHeader' ? typeRoot(root.key, { id: 'string' }, 5) : root) }
+    const next = { ...current, roots: current.roots.map((root) => {
+      if (root.key === 'SessionHeader') return typeRoot(root.key, { id: 'string' }, 5)
+      if (root.key === 'event:example/value') {
+        return typeRoot(root.key, { value: 'number', 'left?': 'number', 'right?': 'boolean', 'later?': 'string', 'next?': 'number' })
+      }
+      return root
+    }) }
     const nextId = '2026-09-15-after-merge'
     const recorded = jsonResult(runPersistenceChanges(['--record', nextId, '--prose', proseFile(root), '--json'], root, () => next))
     expect(recorded.ok).toBe(true)

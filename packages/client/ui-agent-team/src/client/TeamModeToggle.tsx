@@ -1,6 +1,6 @@
 /** Session-owned Agent Teams summary and settings inside the model menu. */
 
-import { useId, useState } from 'react'
+import { useCallback, useId, useState } from 'react'
 import { IconChevronRightOutlineRegular, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
@@ -11,7 +11,7 @@ import css from './TeamModeToggle.module.css'
 
 /** Session selection callbacks supplied to the Team settings pane. */
 export interface TeamModePaneInjected {
-  /** Save the selection; null means success, otherwise the string describes the failure. */
+  /** Reject a failed Session change. A saved selection can return a localized warning about the default. */
   selectTeamMode: (enabled: boolean) => Promise<string | null>
   /** Open a Session-targeted confirmation outside this menu. */
   requestDisableConfirmation: () => void
@@ -75,20 +75,20 @@ function RootTeamModePane({
   const modelSelection = useProjection('modelSelection')
   const [pending, setPending] = useState(false)
   const descriptionId = useId()
-  if (mode === undefined) return null
-  const select = (enabled: boolean): void => {
+  const select = useCallback((enabled: boolean): void => {
     if (!enabled && modelSelection !== undefined && modelSelection.lastUsed !== null) {
       dismiss()
       requestDisableConfirmation()
       return
     }
     setPending(true)
-    void selectTeamMode(enabled).then((failure) => {
-      if (failure !== null) reportFailure(t('mode.failed', { message: failure }))
+    void selectTeamMode(enabled).then((warning) => {
+      if (warning !== null) reportFailure(warning)
     }, (error: unknown) => {
       reportFailure(t('mode.failed', { message: error instanceof Error ? error.message : String(error) }))
     }).finally(() => { setPending(false) })
-  }
+  }, [dismiss, modelSelection, reportFailure, requestDisableConfirmation, selectTeamMode, t])
+  if (mode === undefined) return null
   return (
     <div className={css.pane}>
       <div className={css.row}>

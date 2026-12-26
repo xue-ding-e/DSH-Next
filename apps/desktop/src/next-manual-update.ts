@@ -1,4 +1,5 @@
 /** Public release checks for unsigned Next packages; never downloads or executes an installer. */
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import { gt, prerelease, valid } from 'semver'
 import type { DesktopUpdateState } from './ipc.ts'
 import { NEXT_DESKTOP_IDENTITY } from './next-distribution.ts'
@@ -19,6 +20,10 @@ const WEB = `https://github.com/${NEXT_DESKTOP_IDENTITY.repository}`
  */
 const TAG_PREFIX = 'v'
 
+function list(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value)
+}
+
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -34,7 +39,7 @@ function record(value: unknown): value is Record<string, unknown> {
  */
 export function selectNextManualRelease(releases: unknown, channel: string, currentVersion: string,
   platform: string, arch: string): NextManualUpdateResult {
-  if (!Array.isArray(releases) || valid(currentVersion) !== currentVersion) return { kind: 'error', reason: 'response' }
+  if (!list(releases) || valid(currentVersion) !== currentVersion) return { kind: 'error', reason: 'response' }
   if (!(platform === 'win32' && arch === 'x64') && !(platform === 'darwin' && ['x64', 'arm64'].includes(arch))) {
     return { kind: 'unavailable' }
   }
@@ -42,7 +47,7 @@ export function selectNextManualRelease(releases: unknown, channel: string, curr
   let compatible = false
   for (const release of releases) {
     if (!record(release) || release.draft !== false || release.prerelease !== (channel !== 'latest')
-      || typeof release.tag_name !== 'string' || !release.tag_name.startsWith(TAG_PREFIX) || !Array.isArray(release.assets)) continue
+      || typeof release.tag_name !== 'string' || !release.tag_name.startsWith(TAG_PREFIX) || !list(release.assets)) continue
     const version = release.tag_name.slice(TAG_PREFIX.length)
     if (valid(version) !== version || version.includes('+') || (prerelease(version) !== null) !== release.prerelease) continue
     // The first prerelease field names the channel, which is how the automatic updater matches it.
@@ -53,14 +58,15 @@ export function selectNextManualRelease(releases: unknown, channel: string, curr
     const extension = platform === 'win32' ? 'exe' : 'dmg'
     const filename = `dsh-next-${version}-${os}-${arch}-unsigned.${extension}`
     const expectedUrl = `${WEB}/releases/download/${encodeURIComponent(release.tag_name)}/${encodeURIComponent(filename)}`
-    const asset = release.assets.find((value: unknown) => record(value) && value.name === filename
+    const uploaded = release.assets.some(value => record(value) && value.name === filename
       && value.state === 'uploaded' && typeof value.size === 'number' && Number.isSafeInteger(value.size) && value.size > 0
       && value.browser_download_url === expectedUrl)
-    if (asset === undefined) continue
+    if (!uploaded) continue
     compatible = true
     if (gt(version, currentVersion) && (selected === undefined || gt(version, selected.version))) selected = { version, page }
   }
-  return selected === undefined ? { kind: compatible ? 'current' : 'unavailable' } : { kind: 'available', ...selected }
+  if (selected !== undefined) return { kind: 'available', ...selected }
+  return { kind: compatible ? 'current' : 'unavailable' }
 }
 
 /**
@@ -104,7 +110,7 @@ export async function checkNextManualRelease(channel: string, currentVersion: st
       if (response.status === 401 || response.status === 403) return { kind: 'error', reason: 'access' }
       if (!response.ok) return { kind: 'error', reason: 'response' }
       const body = await json(response)
-      if (body === undefined || !Array.isArray(body.value) || body.value.length > 100) return { kind: 'error', reason: 'response' }
+      if (body === undefined || !list(body.value) || body.value.length > 100) return { kind: 'error', reason: 'response' }
       releases.push(...body.value)
       const next = response.headers.get('link')?.split(',').find(link => /;\s*rel="next"/u.test(link))
       if (next === undefined) return selectNextManualRelease(releases, channel, currentVersion, platform, arch)
@@ -148,13 +154,14 @@ export class NextManualUpdateCoordinator {
    * @returns Observable result after the shared lookup settles.
    */
   async check(): Promise<DesktopUpdateState> {
-    if (this.disposed) throw new Error('Next update check is disposed')
+    if (this.disposed) throw new HarnessError('Next update check is disposed', 'DESKTOP_UPDATE_DISPOSED')
     this.operation ??= this.lookup().then((result) => {
       if (this.disposed) return this.current
       this.checked = result
-      this.current = this.publish(result.kind === 'available' ? { phase: 'available', version: result.version }
-        : result.kind === 'error' ? { phase: 'error', failedOperation: 'check', message: `Next update check: ${result.reason}` }
-          : { phase: 'idle' })
+      let state: DesktopUpdateState = { phase: 'idle' }
+      if (result.kind === 'available') state = { phase: 'available', version: result.version }
+      if (result.kind === 'error') state = { phase: 'error', failedOperation: 'check', message: `Next update check: ${result.reason}` }
+      this.current = this.publish(state)
       return this.current
     }).finally(() => { this.operation = undefined })
     return this.operation

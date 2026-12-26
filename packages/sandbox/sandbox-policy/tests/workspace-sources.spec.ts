@@ -1,81 +1,64 @@
-/** Workspace source grants follow current registry membership at each policy resolution. */
+/** Environment grants belong to a live Session and expire with their registrations. */
 
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import type { Session } from '@deepseek-ai/dsh-session-store'
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, type TestContext } from 'vitest'
-import { SESSION_FORMAT_VERSION, Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import type {} from '@deepseek-ai/dsh-workspace'
 
-interface WorkspaceView {
-  readonly sessionIds: readonly SessionId[]
-  readonly sourcePaths: readonly string[]
-}
-
-function session(id: string, cwd: string): Session {
-  const sessionId = SessionId(id)
-  return Session.create(sessionId, undefined, {
-    version: SESSION_FORMAT_VERSION,
+async function sessionAt(ctx: Context, id: string, cwd?: string): Promise<Session> {
+  const sessionId = brandString<SessionId>(id)
+  return createUnpublishedSession(ctx, {
     id: sessionId,
-    createdAt: 0,
-    isSeeded: false,
-    cwd,
+    header: {
+      version: SESSION_FORMAT_VERSION,
+      id: sessionId,
+      createdAt: 0,
+      isSeeded: false,
+      ...cwd === undefined ? {} : { cwd },
+    },
   })
 }
 
 async function mounted(
   { onTestFinished }: TestContext,
-  workspaces: readonly WorkspaceView[],
   additionalWritableRoots?: string[],
 ) {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
-  let current = workspaces
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
-  ctx.provide('workspaceRegistry', { list: () => current } as never)
   await ctx.plugin(SandboxPolicyService, {
     mode: 'workspace-write', workspaceRoot: '/fallback',
     ...additionalWritableRoots === undefined ? {} : { additionalWritableRoots },
   })
-  return { ctx, setWorkspaces: (next: readonly WorkspaceView[]) => { current = next } }
+  return ctx
 }
 
-describe('SandboxPolicyService Workspace source grants', () => {
-  it('merges current source directories with explicit roots and deduplicates them', async (test) => {
-    const active = session('source-owner', '/work/primary')
-    const { ctx } = await mounted(test, [
-      { sessionIds: [active.id], sourcePaths: ['/work/primary', '/work/secondary'] },
-    ], ['/deployment', '/work/secondary', '/deployment'])
-    expect(ctx.sandboxPolicy.resolve({ session: active })).toEqual({
-      mode: 'workspace-write', workspaceRoot: '/work/primary',
-      additionalWritableRoots: ['/deployment', '/work/secondary'], sessionId: active.id,
-    })
-    expect(Object.isFrozen(ctx.sandboxPolicy.resolve({ session: active }).additionalWritableRoots)).toBe(true)
-  })
-
-  it('uses only the Workspace that currently owns the Session', async (test) => {
-    const active = session('source-owner', '/work/primary')
-    const unrelated = session('unrelated', '/work/unrelated')
-    const { ctx } = await mounted(test, [
-      { sessionIds: [active.id], sourcePaths: ['/work/primary', '/work/secondary'] },
-      { sessionIds: [unrelated.id], sourcePaths: ['/work/unrelated', '/work/other'] },
-    ])
-    expect(ctx.sandboxPolicy.resolve({ session: active }).additionalWritableRoots).toEqual(['/work/secondary'])
-    expect(ctx.sandboxPolicy.resolve({ session: unrelated }).additionalWritableRoots).toEqual(['/work/other'])
-    expect(ctx.sandboxPolicy.resolve({ session: session('unlisted', '/work/primary') }).additionalWritableRoots).toBeUndefined()
-    expect(ctx.sandboxPolicy.resolve().additionalWritableRoots).toBeUndefined()
-  })
-
-  it('does not derive source grants for other modes and withdraws removed sources', async (test) => {
-    const active = session('source-owner', '/work/primary')
-    const { ctx, setWorkspaces } = await mounted(test, [
-      { sessionIds: [active.id], sourcePaths: ['/work/primary', '/work/secondary'] },
-    ], ['/deployment'])
+describe('Session directory registrations', () => {
+  it('deduplicates explicit roots and releases only the grants of their owning Session', async (test) => {
+    const ctx = await mounted(test, ['/deployment', '/deployment'])
+    const active = await sessionAt(ctx, 'source-owner', '/work/primary')
+    const other = await sessionAt(ctx, 'other-owner', '/work/other')
+    let sources = ['/work/primary', '/work/secondary']
+    ctx.provide('workspaceRegistry', {
+      list: () => [{ sessionIds: [active.id], sourcePaths: sources }],
+    } as never)
+    expect(ctx.sandboxPolicy.resolve({ session: active }).additionalWritableRoots).toEqual(['/deployment', '/work/secondary'])
     expect(ctx.sandboxPolicy.resolve({ session: active, mode: 'read-only' }).additionalWritableRoots).toEqual(['/deployment'])
-    expect(ctx.sandboxPolicy.resolve({ session: active, mode: 'danger-full-access' }).additionalWritableRoots).toEqual(['/deployment'])
-    setWorkspaces([{ sessionIds: [active.id], sourcePaths: ['/work/primary'] }])
+    expect(ctx.sandboxPolicy.resolve({ session: other }).additionalWritableRoots).toEqual(['/deployment'])
+    const release = ctx.sandboxPolicy.registerWritableRoot(active, '/work/secondary')
+    sources = ['/work/primary']
+    ctx.sandboxPolicy.registerWritableRoot(other, '/work/other-source')
+    const original = ctx.sandboxPolicy.resolve({ session: active })
+    expect(original.additionalWritableRoots).toEqual(['/deployment', '/work/secondary'])
+    expect(Object.isFrozen(original.additionalWritableRoots)).toBe(true)
+    release()
     expect(ctx.sandboxPolicy.resolve({ session: active }).additionalWritableRoots).toEqual(['/deployment'])
-    setWorkspaces([])
-    expect(ctx.sandboxPolicy.resolve({ session: active }).additionalWritableRoots).toEqual(['/deployment'])
+    expect(ctx.sandboxPolicy.resolve({ session: other }).additionalWritableRoots).toEqual(['/deployment', '/work/other-source'])
+    expect(original.additionalWritableRoots).toEqual(['/deployment', '/work/secondary'])
   })
 })

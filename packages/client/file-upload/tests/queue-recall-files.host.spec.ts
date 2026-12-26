@@ -5,18 +5,20 @@ import { AgentModel, type Agent, type Inbox } from '@deepseek-ai/dsh-agent'
 import { AttachmentId, type FileAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { brandString, type Branded } from '@deepseek-ai/dsh-brand'
 import type { MessageId } from '@deepseek-ai/dsh-llm/types'
-import { Session, SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
+import { createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
 import { FileUploads } from '../src/index.ts'
 import type { StagedAttachment } from '../src/types.ts'
 
-function fixture() {
+async function fixture() {
   const file: FileAttachmentRef = { attachmentId: AttachmentId('file-1'), name: 'notes.txt', bytes: 3 }
-  const session = Session.create(SessionId('session'))
-  const otherSession = Session.create(session.id)
-  const message: UserMessage = { id: brandString<MessageId>('pending'), role: 'user', source: { kind: 'user' },
-    content: [{ type: 'file', attachment: file }] }
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
+  await ctx.plugin(MemorySessionDataService)
+  const session = await createUnpublishedSession(ctx, { id: SessionId('session') })
+  const otherSession = await createUnpublishedSession(ctx, { id: session.id })
+  const message: UserMessage = { id: brandString<MessageId>('pending'), role: 'user', source: { kind: 'user' },
+    content: [{ type: 'file', attachment: file }] }
   // File reads and receipt staging must not wake a driver or mutate the pending queue.
   const unexpected = (): never => { throw new Error('unexpected Agent or Inbox mutation') }
   const inbox: Inbox = {
@@ -27,7 +29,7 @@ function fixture() {
   const agent: Agent = {
     id: session.id, session, inbox, options, ctx, status: 'idle',
     model: new AgentModel(() => ({ lastUsed: null, pending: null }), session, options),
-    whenIdle: async () => {}, runMaintenance: unexpected, send: unexpected, inject: unexpected,
+    wake: unexpected, whenIdle: async () => {}, runMaintenance: unexpected, send: unexpected, inject: unexpected,
     steer: unexpected, followup: unexpected, cancel: unexpected,
   }
   let live: Agent | undefined = agent
@@ -43,8 +45,8 @@ function fixture() {
     disposeAgent: () => { live = undefined }, setData: (value: number[][]) => { data = value } }
 }
 
-it('rolls back fresh receipt authority without retiring unrelated committed receipts', () => {
-  const { service, agent, file, otherSession } = fixture()
+it('rolls back fresh receipt authority without retiring unrelated committed receipts', async () => {
+  const { service, agent, file, otherSession } = await fixture()
   const attachments: readonly StagedAttachment[] = [{ type: 'file', attachment: file }]
   using first = service.stageRecalled(agent, attachments)
   const retained = first.receiptIds[0]!
@@ -58,14 +60,14 @@ it('rolls back fresh receipt authority without retiring unrelated committed rece
   assert.equal(service.resolve({ ...agent, session: otherSession }, retained), undefined)
 })
 
-it('refuses receipt staging for a disposed Agent', () => {
-  const { service, agent, file, disposeAgent } = fixture()
+it('refuses receipt staging for a disposed Agent', async () => {
+  const { service, agent, file, disposeAgent } = await fixture()
   disposeAgent()
   assert.throws(() => service.stageRecalled(agent, [{ type: 'file', attachment: file }]))
 })
 
 it('reads only a file belonging to the exact pending user occurrence', async () => {
-  const { service, agent } = fixture()
+  const { service, agent } = await fixture()
   const signal = new AbortController().signal
   for (const itemId of ['missing', 'already-running']) {
     await assert.rejects(service.readQueuedFile({ sessionId: agent.id, itemId: brandString<MessageId>(itemId), attachmentId: AttachmentId('file-1'), signal }))
@@ -79,7 +81,7 @@ it('reads only a file belonging to the exact pending user occurrence', async () 
 
 for (const data of [[[0]], [[0, 1, 2, 3]]]) {
   it(`rejects mismatched stored length ${data[0]?.length} without changing the queue`, async () => {
-    const { service, agent, setData } = fixture(); setData(data)
+    const { service, agent, setData } = await fixture(); setData(data)
     const result = await service.readQueuedFile({ sessionId: agent.id, itemId: brandString<MessageId>('pending'), attachmentId: AttachmentId('file-1'), signal: new AbortController().signal })
     await assert.rejects(async () => { for await (const _chunk of result.data) { /* drain verifies final integrity */ } })
     assert.equal(agent.inbox.nextTurn.length, 1)
@@ -88,7 +90,7 @@ for (const data of [[[0]], [[0, 1, 2, 3]]]) {
 
 it('stops a prepared stream when its Agent is disposed or its caller cancels', async () => {
   for (const kind of ['dispose', 'abort']) {
-    const { service, agent, disposeAgent } = fixture(); const abort = new AbortController()
+    const { service, agent, disposeAgent } = await fixture(); const abort = new AbortController()
     const result = await service.readQueuedFile({ sessionId: agent.id, itemId: brandString<MessageId>('pending'), attachmentId: AttachmentId('file-1'), signal: abort.signal })
     if (kind === 'dispose') disposeAgent(); else abort.abort()
     await assert.rejects(async () => { for await (const _chunk of result.data) { /* drain */ } })
@@ -96,7 +98,7 @@ it('stops a prepared stream when its Agent is disposed or its caller cancels', a
 })
 
 it('reads recalled bytes only through the exact durable operation resolver and revokes it on disposal', async () => {
-  const { service, agent, message } = fixture()
+  const { service, agent, message } = await fixture()
   const dispose = service.registerRecallResolver((owner, id, operation) =>
     owner === agent && id === message.id && operation === 'recovered'
       ? message : undefined)

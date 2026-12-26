@@ -8,12 +8,12 @@
  * @module @deepseek-ai/dsh-workspace/src/entity
  */
 
-import { stat } from 'node:fs/promises'
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
-import { workspaceAdditionalRoots, type WorkspaceRecord } from './spec.ts'
-import type { Workspace, WorkspaceAdditionalRoot, WorkspaceId } from './types.ts'
-import { realpathNormalize } from './paths.ts'
+import { workspaceAdditionalRoots, type StoredWorkspaceRecord, type WorkspaceRecord } from './spec.ts'
+import type { EnvironmentId, EnvironmentStore, Workspace, WorkspaceAdditionalRoot, WorkspaceId } from './types.ts'
+import { EnvironmentResourcesInvalidError } from './environments.ts'
 import { normalizeAdditionalRoots, rootsOverlap } from './additional-roots.ts'
 
 /** An insertSessionBefore request named a session or anchor not on the account (storage failures stay plain errors). */
@@ -28,53 +28,56 @@ export class WorkspaceMoveInvalidError extends Error {
 }
 
 /** A source directory list failed validation before the Workspace was changed. */
-export class WorkspaceSourcesInvalidError extends Error {
+export class WorkspaceSourcesInvalidError extends HarnessError {
   /**
    * @param message - Invalid source.
    * @param options - Original filesystem failure, when any.
    */
   constructor(message: string, options?: ErrorOptions) {
-    super(message, options)
+    super(message, 'WORKSPACE_SOURCES_INVALID', options)
     this.name = 'WorkspaceSourcesInvalidError'
   }
 }
 
-/** An attach request named a Session already accounted to another Workspace. */
-export class WorkspaceSessionOwnedError extends Error {
+/**
+ * An attachSession request named a session that another workspace already accounts. Nothing was written.
+ * Code `WORKSPACE_SESSION_OWNED`.
+ */
+export class WorkspaceSessionOwnedError extends HarnessError {
   /**
-   * @param sessionId - Session whose existing owner prevents attachment.
-   * @param workspaceId - Workspace retaining the Session's account.
+   * @param sessionId - The session that stays where it is.
+   * @param ownerId - The workspace that accounts it.
    */
-  constructor(readonly sessionId: SessionId, readonly workspaceId: WorkspaceId) {
-    super(`cannot attach session '${sessionId}': workspace '${workspaceId}' already accounts it`)
-    this.name = 'WorkspaceSessionOwnedError'
+  constructor(readonly sessionId: SessionId, readonly ownerId: WorkspaceId) {
+    super(`cannot attach session '${sessionId}': workspace '${ownerId}' already accounts it`, 'WORKSPACE_SESSION_OWNED')
   }
 }
 
 /**
  * The registry-owned machinery an entity mutates through. Entities never see
- * the registry itself — only the open table, the canonical session-path
- * index backing the `sessionIds` projection, its header index, and
- * attach-time header reads.
+ * the registry itself — only the open table, the header index backing the
+ * `sessionIds` projection, attach-time header reads, the stored
+ * environments, and the registry's operation queue.
  */
 export interface WorkspaceEntityHost {
+  /** Directory resources of the default environment. */
+  environments(): EnvironmentStore
+
   /**
    * Resolve the open `workspaces` table.
    * @returns the table; throws while the registry has not started yet.
    */
-  table(): KvTable<WorkspaceId, WorkspaceRecord>
+  table(): KvTable<WorkspaceId, StoredWorkspaceRecord>
 
   /**
-   * Validate an already-accounted session, preserving ownership when its fully
-   * qualified cwd cannot resolve because a path component is missing.
-   * @param id - Session already present in this workspace's candidate account.
-   * @param path - Workspace's stored canonical directory.
-   * @returns whether the candidate remains a member.
+   * Tell whether the registry has indexed a Session's header.
+   * @param id - Session present in a workspace's account.
+   * @returns whether the account entry names an existing Session.
    */
-  candidateMatches(id: SessionId, path: string): boolean
+  sessionIndexed(id: SessionId): boolean
 
   /**
-   * Read one stored session header for attach validation.
+   * Read one stored session header before a new id is accounted, and index it.
    * @param id - The session whose header to read.
    * @returns the header; rejects when session persistence is absent or holds
    * no session with this id.
@@ -82,18 +85,25 @@ export interface WorkspaceEntityHost {
   readSessionHeader(id: SessionId): Promise<SessionHeader>
 
   /**
-   * Read the indexed header of a session that {@link candidateMatches} accepted.
+   * Read the indexed header of a session that {@link sessionIndexed} accepted.
    * @param id - Session currently returned by `sessionIds`.
    * @returns the immutable indexed header.
    */
   sessionHeader(id: SessionId): SessionHeader
+}
 
-  /**
-   * Publish a successfully validated canonical cwd to the projection index.
-   * @param id - Validated session id.
-   * @param path - Canonical existing directory from the immutable header cwd.
-   */
-  rememberSessionPath(id: SessionId, path: string): void
+/**
+ * Narrow a stored record to the current form.
+ * @param id - The record's key, for the failure message.
+ * @param record - The record as the table stores it.
+ * @returns the same record.
+ * @throws when the record still has the version 2 form, which the registry rewrites before it builds any entity.
+ */
+export function currentWorkspaceRecord(id: WorkspaceId, record: StoredWorkspaceRecord): WorkspaceRecord {
+  if ('path' in record) {
+    throw /* plain-error: a defect; the startup rewrite leaves no version 2 record */ new Error(`workspace '${id}' still has its version 2 record`)
+  }
+  return record
 }
 
 /** Chain-slot abort sentinel thrown by the update fn when the record needs no change; only `mutate` observes it. */
@@ -104,7 +114,7 @@ export class WorkspaceEntity implements Workspace {
   private record: WorkspaceRecord
 
   /**
-   * @param host - Registry-owned table, session-path index, and header reads.
+   * @param host - Registry-owned table and header index.
    * @param id - The record's stable id.
    * @param record - The validated record snapshot loaded or just written.
    */
@@ -116,8 +126,8 @@ export class WorkspaceEntity implements Workspace {
     this.record = record
   }
 
-  get path(): string {
-    return this.record.path
+  get defaultEnvironmentId(): EnvironmentId {
+    return this.record.defaultEnvironmentId
   }
 
   get title(): string {
@@ -125,11 +135,11 @@ export class WorkspaceEntity implements Workspace {
   }
 
   get sourcePaths(): readonly string[] {
-    return this.record.sourcePaths ?? [this.record.path]
+    return this.host.environments().require(this.defaultEnvironmentId).resources.map(resource => resource.path)
   }
 
   get primaryPath(): string {
-    return this.record.sourcePaths?.[0] ?? this.record.path
+    return this.host.environments().mainDirectory(this.defaultEnvironmentId)
   }
 
   get additionalRoots(): readonly WorkspaceAdditionalRoot[] {
@@ -145,12 +155,15 @@ export class WorkspaceEntity implements Workspace {
       throw new WorkspaceSourcesInvalidError('Invalid additional directory defaults', { cause: error })
     }
     await this.mutate((record) => {
-      if ((record.sourcePaths?.[0] ?? record.path) !== primary) {
+      if (normalized.some(root => root.access === 'reference' && this.sourcePaths.some(path => rootsOverlap(path, root.path)))) {
+        throw new WorkspaceSourcesInvalidError('A reference directory overlaps an environment directory')
+      }
+      if (this.primaryPath !== primary) {
         throw new WorkspaceSourcesInvalidError('Workspace primary directory changed while validating the defaults')
       }
       const previous = record.additionalRoots ?? []
       if (previous.length === normalized.length && previous.every((root, index) =>
-        root.path === normalized[index]?.path && root.access === normalized[index]?.access)) return record
+        root.path === normalized[index]?.path && root.access === normalized[index].access)) return record
       return { ...record, additionalRoots: [...normalized] }
     })
   }
@@ -164,8 +177,16 @@ export class WorkspaceEntity implements Workspace {
   }
 
   get sessionIds(): readonly SessionId[] {
-    const paths = [this.path, ...this.sourcePaths, ...(this.record.retainedSourcePaths ?? [])]
-    return this.record.sessionIds.filter(id => paths.some(path => this.host.candidateMatches(id, path)))
+    return this.record.sessionIds.filter(id => this.host.sessionIndexed(id))
+  }
+
+  /**
+   * Tell whether the durable account names a session, indexed or not.
+   * @param sessionId - Session id.
+   * @returns whether this workspace owns the id.
+   */
+  accounts(sessionId: SessionId): boolean {
+    return this.record.sessionIds.includes(sessionId)
   }
 
   /** Reads the registry's startup and attach-time header index without persistence I/O. */
@@ -179,80 +200,28 @@ export class WorkspaceEntity implements Workspace {
 
   async configure(title: string, sourcePaths?: readonly string[]): Promise<void> {
     if (sourcePaths === undefined) return this.setTitle(title)
-    if (sourcePaths.length === 0) throw new WorkspaceSourcesInvalidError('a Workspace requires at least one source directory')
-    const canonical: string[] = []
-    for (const path of sourcePaths) {
-      let resolved: string
-      try {
-        resolved = this.sourcePaths.includes(path) ? path : await realpathNormalize(path)
-        if (!this.sourcePaths.includes(resolved) && !(await stat(resolved)).isDirectory()) {
-          throw new Error('not a directory')
-        }
-      } catch (error) {
-        throw new WorkspaceSourcesInvalidError(`Workspace source '${path}' is not an accessible directory`, { cause: error })
-      }
-      if (canonical.includes(resolved)) throw new WorkspaceSourcesInvalidError(`Workspace source '${path}' is duplicated`)
-      canonical.push(resolved)
+    try {
+      await this.host.environments().setResources(this.defaultEnvironmentId, sourcePaths.map(path => ({ kind: 'dir', path })))
+    } catch (error) {
+      if (!(error instanceof EnvironmentResourcesInvalidError)) throw error
+      throw new WorkspaceSourcesInvalidError(error.message, { cause: error })
     }
-    await this.mutate((record) => {
-      const primary = canonical[0]
-      if (primary !== undefined && primary !== (record.sourcePaths?.[0] ?? record.path)
-        && record.additionalRoots?.some(root => root.access === 'reference' && rootsOverlap(primary, root.path))) {
-        throw new WorkspaceSourcesInvalidError('The new primary directory overlaps a reference directory default')
-      }
-      const priorPaths = new Set([...(record.sourcePaths ?? []), ...(record.retainedSourcePaths ?? [])])
-      const retainedSourcePaths = [...priorPaths].filter(path => path !== record.path && !canonical.includes(path)
-        && record.sessionIds.some(id => this.host.candidateMatches(id, path)))
-      return { ...record, title, sourcePaths: canonical, retainedSourcePaths }
-    })
+    if (title !== this.title) await this.setTitle(title)
   }
 
   async attachSession(sessionId: SessionId): Promise<void> {
-    // Validation is skipped when the settled snapshot already accounts the
-    // id: its immutable header cwd was checked when it first attached, and
-    // removed sources retain that existing ownership. Membership itself is
-    // decided on the write chain inside `mutate`, never on this snapshot.
-    if (!this.record.sessionIds.includes(sessionId)) {
-      const header = await this.host.readSessionHeader(sessionId)
-      if (header.cwd === undefined) {
-        throw new Error(
-          `cannot attach session '${sessionId}' to workspace '${this.record.path}': `
-          + 'its stored header carries no cwd to validate against',
-        )
-      }
-      let cwd: string
-      try {
-        cwd = await realpathNormalize(header.cwd)
-      } catch (error) {
-        throw new Error(
-          `cannot attach session '${sessionId}' to workspace '${this.record.path}': `
-          + `its cwd '${header.cwd}' does not resolve, so it cannot be validated`,
-          { cause: error },
-        )
-      }
-      if (!(await stat(cwd)).isDirectory()) {
-        throw new Error(
-          `cannot attach session '${sessionId}' to workspace '${this.record.path}': `
-          + `its cwd '${header.cwd}' is not a directory`,
-        )
-      }
-      if (cwd !== this.record.path && !this.sourcePaths.includes(cwd)) {
-        throw new Error(
-          `cannot attach session '${sessionId}' to workspace '${this.record.path}': `
-          + `its cwd resolves to '${cwd}'`,
-        )
-      }
-      this.host.rememberSessionPath(sessionId, cwd)
-    }
+    // The read rejects an unknown id and indexes the header, so the new entry
+    // passes the `sessionIds` filter. Ownership is decided on the write chain
+    // inside `mutate`, never on this snapshot.
+    if (!this.record.sessionIds.includes(sessionId)) await this.host.readSessionHeader(sessionId)
     await this.mutate((record) => {
       if (record.sessionIds.includes(sessionId)) return record
-      for (const [id, candidate] of this.host.table().entries()) {
-        if (id !== this.id && candidate.sessionIds.includes(sessionId)) {
-          throw new WorkspaceSessionOwnedError(sessionId, id)
+      // Every write of the domain passes through one chain, so the other
+      // records read here are the ones current at this write's slot.
+      for (const [ownerId, other] of this.host.table().entries()) {
+        if (ownerId !== this.id && other.sessionIds.includes(sessionId)) {
+          throw new WorkspaceSessionOwnedError(sessionId, ownerId)
         }
-      }
-      if (![record.path, ...(record.sourcePaths ?? [])].some(path => this.host.candidateMatches(sessionId, path))) {
-        throw new WorkspaceSourcesInvalidError(`cannot attach session '${sessionId}': its directory is no longer a Workspace source`)
       }
       return { ...record, sessionIds: [sessionId, ...record.sessionIds] }
     })
@@ -262,12 +231,12 @@ export class WorkspaceEntity implements Workspace {
     await this.mutate((record) => {
       if (!record.sessionIds.includes(sessionId)) {
         throw new WorkspaceMoveInvalidError(
-          `cannot move session '${sessionId}' in workspace '${record.path}': the session is not accounted`,
+          `cannot move session '${sessionId}' in workspace '${this.id}': the session is not accounted`,
         )
       }
       if (beforeSessionId !== undefined && !record.sessionIds.includes(beforeSessionId)) {
         throw new WorkspaceMoveInvalidError(
-          `cannot move session '${sessionId}' before '${beforeSessionId}' in workspace '${record.path}': `
+          `cannot move session '${sessionId}' before '${beforeSessionId}' in workspace '${this.id}': `
           + 'the anchor session is not accounted',
         )
       }
@@ -287,42 +256,22 @@ export class WorkspaceEntity implements Workspace {
       : record)
   }
 
-  async status(): Promise<'ok' | 'missing-dir'> {
-    try {
-      return (await stat(this.record.path)).isDirectory() ? 'ok' : 'missing-dir'
-    } catch {
-      // Any stat failure (ENOENT, dangling parent, permission loss) means the
-      // directory is not usable right now; the record itself never mutates.
-      return 'missing-dir'
-    }
-  }
-
   /**
-   * The single write path: run `fn` on the domain write chain via
-   * `table.update`, stamping `updatedAt` and pruning candidates that no
-   * longer pass the candidate membership check, then swap the
-   * snapshot.
-   *
-   * `fn` sees the value current at its chain slot, so membership decisions
-   * (attach/detach idempotence) are race-free against queued writes; a fn
-   * signalling no change by returning `current` verbatim aborts the slot
-   * through the sentinel when pruning also finds nothing, so a no-op neither
-   * rewrites the medium nor emits a change event.
+   * Decide membership against the value current in the serialized update. Returning the same value
+   * skips storage and notification only when pruning also leaves it unchanged.
    */
   private async mutate(fn: (record: WorkspaceRecord) => WorkspaceRecord): Promise<void> {
     let next: WorkspaceRecord
     try {
-      next = await this.host.table().update(this.id, (current) => {
+      next = currentWorkspaceRecord(this.id, await this.host.table().update(this.id, (stored) => {
+        const current = currentWorkspaceRecord(this.id, stored)
         const changed = fn(current)
-        const paths = [changed.path, ...(changed.sourcePaths ?? []), ...(changed.retainedSourcePaths ?? [])]
-        const sessionIds = changed.sessionIds.filter(
-          id => paths.some(path => this.host.candidateMatches(id, path)),
-        )
+        const sessionIds = changed.sessionIds.filter(id => this.host.sessionIndexed(id))
         if (changed === current && sessionIds.length === current.sessionIds.length) {
           throw unchangedSentinel
         }
         return { ...changed, sessionIds, updatedAt: new Date().toISOString() }
-      })
+      }))
     } catch (error) {
       if (error === unchangedSentinel) return
       throw error

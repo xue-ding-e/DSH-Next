@@ -11,6 +11,7 @@ import {
   parseDevWebArguments,
   renderIsolationOverlay,
   StageSupervisor,
+  typeStageArguments,
   watchClientPlugins,
 } from './dev-web.ts'
 import type { StageHandle } from './dev-web.ts'
@@ -41,11 +42,11 @@ describe('StageSupervisor', () => {
   it('reports a stage that exits on its own', async () => {
     const stale: [string, number | null][] = []
     const supervisor = new StageSupervisor((name, code) => { stale.push([name, code]) })
-    const tsc = fakeStage('tsc', ['SIGTERM'])
-    supervisor.add(tsc.handle)
-    tsc.exit(2)
-    await tsc.handle.exited
-    expect(stale).toEqual([['tsc', 2]])
+    const types = fakeStage('types', ['SIGTERM'])
+    supervisor.add(types.handle)
+    types.exit(2)
+    await types.handle.exited
+    expect(stale).toEqual([['types', 2]])
   })
 
   it('forwards one signal, escalates survivors after the grace period, and reports none of them', async () => {
@@ -72,6 +73,23 @@ describe('StageSupervisor', () => {
     await stopping
     expect(interrupted.signals).toEqual([])
     expect(survivor.signals).toEqual(['SIGTERM'])
+  })
+})
+
+describe('typeStageArguments', () => {
+  it('gives TypeScript 6 its fixed-interval watchers under --poll', () => {
+    expect(typeStageArguments('typescript6', true)).toEqual([
+      '-b', 'tsconfig.client.json', '--watch', '--preserveWatchOutput',
+      '--watchFile', 'fixedPollingInterval', '--watchDirectory', 'fixedPollingInterval',
+    ])
+  })
+
+  it.each(['typescript7', 'tsrs'] as const)('gives %s no polling option under --poll, because it has none', (compiler) => {
+    expect(typeStageArguments(compiler, true)).toEqual(['-b', 'tsconfig.client.json', '--watch', '--preserveWatchOutput'])
+  })
+
+  it.each(['typescript6', 'typescript7', 'tsrs'] as const)('watches natively with %s without --poll', (compiler) => {
+    expect(typeStageArguments(compiler, false)).toEqual(['-b', 'tsconfig.client.json', '--watch', '--preserveWatchOutput'])
   })
 })
 
@@ -165,13 +183,22 @@ it('samples one local environment at startup without validating watcher outputs'
 
     expect(devWebBuildEnvironment(root, {
       PATH: '/bin',
-      DSH_BUILD_CLIENT_PROFILE: 'official',
       DSH_CLIENT_COMMIT_HASH: 'abc1234',
       DSH_CLIENT_EXTRA: 'launch-value',
     })).toEqual({
       PATH: '/bin',
       DSH_CLIENT_COMMIT_HASH: 'abc1234',
       DSH_CLIENT_EXTRA: 'launch-value',
+      DSH_CLIENT_VERSION: '1.2.3',
+    })
+    expect(devWebBuildEnvironment(root, {
+      DSH_BUILD_CLIENT_PROFILE: 'official',
+      DSH_CLIENT_COMMIT_HASH: 'abc1234',
+      DSH_CLIENT_EXTRA: 'launch-value',
+    })).toEqual({
+      DSH_CLIENT_BUILD_PROFILE: 'official',
+      DSH_CLIENT_TITLE: 'DeepSeek Harness',
+      DSH_CLIENT_COMMIT_HASH: 'abc1234',
       DSH_CLIENT_VERSION: '1.2.3',
     })
   } finally {

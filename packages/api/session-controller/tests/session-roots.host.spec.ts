@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { mountAgentLoopTestDependencies, prepareStoredSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import { KNOWN_SESSION_EVENT_TYPES, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
@@ -43,7 +43,7 @@ async function fixture(persistenceRoot?: string) {
     currentSelection: () => ({ provider: 'fixture', model: 'fixture-model' }),
     saveSelection: () => Promise.resolve(),
   } as never)
-  installSessionReadTestServices(ctx)
+  await installSessionReadTestServices(ctx)
   const controller = new ApiSessionAgentController(ctx)
   controller.initialize()
   return { ctx, controller, root, loop, persistenceRoot: persistenceRoot ?? join(root, 'logs') }
@@ -109,14 +109,13 @@ describe('Session root capture through real Agent creation', () => {
     expect(await original.ctx.sessionPersistence.list()).toHaveLength(1)
     const id = created.agent.id
     const header = created.agent.session.header
-    await original.ctx.sessions.flush(created.agent.session)
     await original.loop.dispose()
     await original.ctx.fiber.dispose()
     const restored = await fixture(original.persistenceRoot)
     const handle = await restored.ctx.sessionPersistence.open(id, 'read')
     const read = await handle.read()
     await handle.close()
-    const session = restored.ctx.sessions.create(id, { meta: header, seed: read.events })
+    const session = (await restored.ctx.agents.resume({ resumeSessionId: id })).agent.session
     expect(restored.ctx.sandboxPolicy.requestedRootsOf(session)).toEqual([{ path: join(original.root, 'missing-source'), access: 'write' }])
     expect(restored.ctx.sandboxPolicy.resolve({ session })).not.toHaveProperty('additionalWritableRoots')
     const oldVocabulary = new Set([...KNOWN_SESSION_EVENT_TYPES].filter(type => type !== 'sandbox/roots-requested'))
@@ -131,7 +130,7 @@ describe('Session root capture through real Agent creation', () => {
     const created = await controller.createSession({ cwd: root,
       requestedRoots: [{ path: join(root, 'at-creation'), access: 'reference' }], reusable: () => true })
     const event = created.agent.session.snapshotEvents().find(event => event.type === 'sandbox/roots-requested')!
-    const child = ctx.sessions.fork(created.agent.session, SessionSeq(event.seq), SessionId('root-prefix-child'))
+    const child = prepareStoredSession(ctx, await created.agent.session.readonlyView().fork(SessionId('root-prefix-child'), { at: SessionSeq(event.seq) }), { mode: 'create' })
     expect(ctx.sandboxPolicy.requestedRootsOf(child)).toEqual([{ path: join(root, 'at-creation'), access: 'reference' }])
     expect(ctx.sandboxPolicy.resolve({ session: child })).not.toHaveProperty('additionalWritableRoots')
     expect(child.header.cwd).toBe(root)

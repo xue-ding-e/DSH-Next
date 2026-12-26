@@ -12,7 +12,7 @@ async function setupRuntime(config: Config = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-persistent-ptc-'))
   const ctx = new Context()
   onTestFinished(async () => { await ctx.fiber.dispose(); await rm(cwd, { recursive: true, force: true }) })
-  const { runtime, fiber } = await mountRuntime(ctx, { executionMode: 'persistent-in-memory', replScoped: false, ...config })
+  const { runtime, fiber } = await mountRuntime(ctx, config)
   const owner = {}
   const run = (program: string, options: Partial<PtcRunRequest> = {}) =>
     runtime.run(runtime.resolve({ program, bindings: [], cwd, stateOwner: owner, ...options }))
@@ -23,12 +23,9 @@ function bindings(value: PtcBindingFunction) {
   return [{ global: 'tools', functions: { value }, errorClass: { name: 'ToolCallError', memberNameProperty: 'toolName' } }]
 }
 
-describe.each([
-  { executionMode: 'persistent-in-memory', scriptPersistence: false, replScoped: false, format: 'repl' },
-  { executionMode: 'persistent-in-memory', scriptPersistence: false, replScoped: true, format: 'scoped-repl' },
-  { executionMode: 'vm-script', scriptPersistence: true, format: 'script' },
-] as const)('retained Node $format', ({ format, ...mode }) => {
-  const setup = (config: Config = {}) => setupRuntime({ ...mode, ...config })
+describe('retained Node scoped-repl', () => {
+  const format = 'scoped-repl' as const
+  const setup = (config: Config = {}) => setupRuntime(config)
   it('releases a synchronous infinite loop from the host and recreates empty state', async () => {
     const { run, runtime, owner, cwd } = await setup()
     expect((await run('var fs = await import("node:fs"); var retained = { saved: 7 }; retained.saved')).value).toBe(7)
@@ -227,7 +224,9 @@ describe.each([
   })
 
   it.each(['timeout', 'abort'] as const)('preserves state after cooperative %s during a tool wait', async (action) => {
-    const { run } = await setup()
+    const { ctx, run } = await setup()
+    const lost = vi.fn()
+    ctx.on('ptc-runtime/state-lost', ({ owner: stateOwner }) => { lost(stateOwner) })
     const controller = new AbortController()
     const entered = Promise.withResolvers<undefined>()
     await run('var kept = { count: 1 }; var alias = kept; var effects = [];')
@@ -241,6 +240,7 @@ describe.each([
     expect(result.output.filter(block => block.type === 'text').map(block => block.text)).toEqual(['before stop\n'])
     expect(result.error?.kind).toBe(action)
     expect(result.error?.message).toContain('retained variables were preserved')
+    expect(lost).not.toHaveBeenCalled()
     expect((await run('({ count: kept.count, same: kept === alias, effects })')).value)
       .toEqual({ count: 2, same: true, effects: [] })
   })
@@ -251,7 +251,9 @@ describe.each([
     ['abort', 'synchronous loop', ''],
     ['abort', 'loop after await', 'await Promise.resolve();'],
   ] as const)('terminates after unacknowledged %s in a %s and recreates empty state', async (action, _name, prefix) => {
-    const { run, cwd } = await setup({ stopGraceMs: 50 })
+    const { ctx, owner, run, cwd } = await setup({ stopGraceMs: 50 })
+    const lost = vi.fn()
+    ctx.on('ptc-runtime/state-lost', ({ owner: stateOwner }) => { lost(stateOwner) })
     await run('var kept = 42; var fs = await import("node:fs");')
     const controller = new AbortController()
     const pending = run(`${prefix} inspect("before stop"); fs.writeFileSync("entered-loop", "ready"); while (true) {}`, {
@@ -264,6 +266,7 @@ describe.each([
       expect(result.output.filter(block => block.type === 'text').map(block => block.text)).toEqual(['before stop\n'])
       expect(result.error?.kind).toBe(action)
       expect(result.error?.message).toContain('retained variables were cleared')
+      expect(lost).toHaveBeenCalledExactlyOnceWith(owner)
       expect((await run('typeof kept')).value).toBe('undefined')
     } finally { controller.abort(); await pending }
   })
@@ -399,7 +402,7 @@ describe.each([
 it.each(['_', '_error'])('keeps %s assignments and subsequent tools in the active evaluation', async (name) => {
   const { run } = await setupRuntime()
   const called = vi.fn(async () => 7)
-  expect(await run(`${name} = 42; await tools.value({}); ${name}`, { bindings: bindings(called) })).toMatchObject({ output: [], value: 42 })
+  expect(await run(`let ${name} = 42; await tools.value({}); ${name}`, { bindings: bindings(called) })).toMatchObject({ output: [], value: 42 })
   expect(called).toHaveBeenCalledOnce()
   expect((await run(name)).value).toBe(42)
 })
@@ -432,9 +435,9 @@ it('rejects a new run until release cleanup has completed for its owner', async 
   } finally { released.resolve(true); await pending; await resetting; intercepted.mockRestore() }
 })
 
-it('retains implicit REPL globals and does not attribute a completed callback exception to a later evaluation', async () => {
+it('retains globals and does not attribute a completed callback exception to a later evaluation', async () => {
   const { run } = await setupRuntime()
-  expect((await run('implicitValue = 7')).value).toBe(7)
+  expect((await run('globalThis.implicitValue = 7')).value).toBe(7)
   await run(`
     let fireLate; let acknowledge;
     const fired = new Promise(resolve => { fireLate = resolve });

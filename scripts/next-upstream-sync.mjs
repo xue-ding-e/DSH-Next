@@ -497,11 +497,18 @@ function finish(options) {
   if (rev('HEAD') !== report.head || readCursor(report.head) !== report.base) {
     throw new Error('Recovery result must be staged on the parent in the report')
   }
+  const staged = rev(git(['write-tree']).stdout.trim())
+  if (readCursor(staged) !== report.target) {
+    throw new Error('The staged upstream cursor must match the recovery report. Check the worktree and target.')
+  }
+  if (git(['diff', '--quiet', '--no-ext-diff', '--'], { accept: [0, 1] }).status === 1) {
+    throw new Error('Recovery worktree has unstaged changes. Review and stage the intended resolution first.')
+  }
+  git(['diff', '--cached', '--check', '--no-ext-diff', '--'])
   const target = officialTarget(report.target)
   if (!isAncestor(report.base, target) || report.base === target) throw new Error('Recovery target must advance the official base')
-  const staged = rev(git(['write-tree']).stdout.trim())
   requireCommunityImporters(report.head, report.base, staged)
-  const edits = new Map([[CURSOR, writeBlob(target + '\n')]])
+  const edits = new Map()
   normalizeReleaseManifests(staged, target, edits)
   const tree = editTree(staged, edits)
   output({ head: report.head, target, candidate: commitTree(tree, report.head, report.base, target), tree })

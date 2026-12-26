@@ -1,24 +1,7 @@
 /**
- * The sandbox POLICY home (`ctx.sandboxPolicy`): the single owner of the
- * deployment's sandbox fallbacks plus per-session resolution: the file-effect
- * {@link SandboxMode}, the `workspace-write` root, the explicit extra writable
- * directories from configuration and live Session registrations, and the override
- * kit (the `sandbox/mode` event, its fold, and its write path; the fold is the
- * `sandboxMode` session-projection unit
- * registered here, while the event and write path come from
- * `./session-mode.ts`).
- * Before each agent request, the owner also contributes the resolved policy to
- * the cache-safe runtime-context snapshot. The agent loop logs that snapshot as
- * model history, so replay reconstructs the same mode and root the enforcing
- * consumers resolve without rewriting the stable system prompt.
- *
- * Enforcing filesystem, one-shot bash, and terminal backends read the SAME
- * resolved policy here. The context describes that policy without inventorying
- * capabilities, while each backend retains its own enforcement dialect and each
- * tool owns its operation-specific denial and escalation guidance. The service
- * reads session state once at each operation boundary; executors and providers
- * remain session-free.
- *
+ * Resolves one policy per operation for filesystem, shell and terminal enforcement. Publish that policy
+ * through the logged request context so replay sees the same mode and roots. Backends own enforcement.
+ * @see [Resolution precedence](../README.md#resolution-precedence)
  * @module @deepseek-ai/dsh-sandbox-policy
  */
 
@@ -32,15 +15,16 @@ import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandb
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-system-prompt'
+import type {} from '@deepseek-ai/dsh-exec-host-policy'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-workspace'
-import { RootApprovalOwner } from './root-permissions.ts'
+import { RootApprovalError, RootApprovalOwner } from './root-permissions.ts'
 import { foldRequestedRoots, requestedRootsSchema, requestedRootsStateSchema } from './session-roots.ts'
 import type { RequestedRootsState } from './session-roots.ts'
 import type { RootApprovalPreview, RootApprovalReceipt, SessionDirectoryState, SessionRootRequest } from './types.ts'
 
 export { SANDBOX_MODES, setSandboxMode } from './session-mode.ts'
-export { RootApprovalError } from './root-permissions.ts'
+export { RootApprovalError }
 export type { RootApprovalPreview, RootApprovalReceipt, SessionDirectoryState, SessionRootRequest } from './types.ts'
 
 /** Whether a path is usable as an execution-world grant: absolute and free of NUL bytes. */
@@ -130,10 +114,12 @@ export interface Config {
 
 /** Inputs that select the sandbox policy for one capability call. */
 export interface SandboxPolicyRequest {
-  /** Calling session. Its current directory supplies the root and its Workspace supplies current sources. */
+  /** Calling Session whose current workspace root supplies the boundary. */
   session?: Session
   /** Explicit approved mode override, which outranks session policy. */
   mode?: SandboxMode
+  /** Enclosing execution token whose registered escalation mode applies to this nested call. */
+  parent?: symbol
 }
 
 /** The sandbox-mode projection's state schema (state equals the public shape). */
@@ -145,9 +131,10 @@ const sandboxModeStateSchema = zod.union([
 
 /**
  * The sandbox-policy service (`ctx.sandboxPolicy`). Owns the deployment
- * default mode, fallback workspace root, session-scoped directory grants, and
+ * default mode, fallback workspace root, session-scoped directory grants,
+ * transient execution-scoped escalation overrides (`registerExecutionMode`), and
  * request-time policy section. Tool layers call {@link resolve} for each execution so a session's
- * mode and current directory reach every enforcing capability.
+ * mode, any active parent execution escalation, and current workspace root travel together to every enforcing capability.
  */
 export class SandboxPolicyService extends Service {
   // Inline schema call: the config catalog walks `static Config` statically.
@@ -174,6 +161,8 @@ export class SandboxPolicyService extends Service {
     state: this.requestedRootsProjectionHandle.stateOf(session),
     policy: this.basePolicy({ session }),
   }))
+  /** Transient, non-persisted execution-token escalation overrides; cleared when the owning execution finishes. */
+  private readonly executionModeOverrides = new Map<symbol, SandboxMode>()
   private sandboxModeProjectionHandle!: ProjectionHandle<SandboxMode | null>
 
   constructor(ctx: Context, config: Config) {
@@ -225,7 +214,9 @@ export class SandboxPolicyService extends Service {
 
   private sessionContext(session: Session): string {
     const policy = this.resolve({ session })
-    const text = renderPolicyContext(policy)
+    const effective = this.contextPolicy(session, policy)
+    const text = renderPolicyContext(effective)
+    if (effective !== policy) return text
     const roots = this.requestedRootsOf(session)
     if (roots === null || roots.length === 0) return text
     const confirmed = this.confirmedRootsOf(session)
@@ -239,16 +230,39 @@ export class SandboxPolicyService extends Service {
   }
 
   /**
-   * Resolve the complete policy for one capability call. An approved explicit
-   * mode outranks the session's last `sandbox/mode` event, which outranks the
-   * deployment default. The session's Host-managed working directory supplies the workspace-write
-   * root. Without the service, the session header supplies it when present. Otherwise the
-   * configured root applies. The owning Workspace contributes current source directories distinct
-   * from the current and original Session directories. Removing a source or unloading the registry
-   * withdraws that directory on the next call.
-   * Configured directories, live registrations, and confirmed grants are resolved per call.
-   * Existing operations and processes keep their resolved policy.
-   * @param request - optional session and approved mode override.
+   * The policy the model reads: the resolved one or, while a selected execution host is the agent's only machine, the
+   * policy that host's calls carry as `remoteSandboxPolicy` derives it: rooted at the selected directory, without this
+   * machine's additional writable directories.
+   */
+  private contextPolicy(session: Session, policy: SandboxExecutionPolicy): SandboxExecutionPolicy {
+    if (this.ctx.get('execHostPolicy')?.canSwitchHosts(session) !== false) return policy
+    const host = this.ctx.get('workingDirectory')?.host(session)
+    return host === undefined ? policy : { mode: policy.mode, workspaceRoot: host.cwd }
+  }
+
+  /**
+   * Scope an approved sandbox escalation to one enclosing execution token so
+   * nested tool calls inherit it without re-prompting.
+   * @param token - enclosing execution identity.
+   * @param mode - approved sandbox mode for the duration of that execution.
+   * @returns disposer that clears the scoped override when the execution settles.
+   */
+  registerExecutionMode(token: symbol, mode: SandboxMode): () => void {
+    this.executionModeOverrides.set(token, mode)
+    return () => { this.executionModeOverrides.delete(token) }
+  }
+
+  /**
+   * Resolve the complete policy for one capability call. Precedence from
+   * highest to lowest: an approved explicit `mode`, an enclosing `parent`
+   * execution token's registered escalation, the session's last `sandbox/mode`
+   * event, and the deployment default. A session's working directory is its
+   * workspace-write boundary, so a Host move of the Session moves the boundary;
+   * the configured root is the fallback for agentless calls and, without the
+   * working-directory service, sessions without a header directory. Configured
+   * extra roots and this Session's active registrations are snapshotted
+   * together; existing operations and processes keep their policy.
+   * @param request - optional session, approved mode override, and enclosing execution token.
    * @returns the fully resolved per-call mode and absolute workspace root.
    * @throws `SandboxInvalidRootError` (`SANDBOX_INVALID_ROOT`) when the session's directory is
    *   relative or contains a NUL byte.
@@ -262,19 +276,24 @@ export class SandboxPolicyService extends Service {
     return additionalWritableRoots === undefined ? policy : { ...policy, additionalWritableRoots }
   }
 
+  /** The environment plugin owns live grants when mounted. Standalone policies use the owning Workspace. */
+  private workspaceSources(session: Session, root: string): readonly string[] {
+    const registry = this.ctx.get('workspaceRegistry')
+    if (registry === undefined || session.readonlyView().getState('environment') !== undefined) return []
+    const owner = registry.list().find(workspace => workspace.sessionIds.includes(session.id))
+    if (owner === undefined || !owner.sourcePaths.includes(session.header.cwd ?? root)) return []
+    return owner.sourcePaths.filter(path => path !== root && path !== session.header.cwd)
+  }
+
   private basePolicy(request: SandboxPolicyRequest): SandboxExecutionPolicy {
     const { session } = request
-    const mode = request.mode ?? (session === undefined ? undefined : this.overrideOf(session)) ?? this.defaultMode
+    const parentMode = request.parent === undefined ? undefined : this.executionModeOverrides.get(request.parent)
+    const mode = request.mode ?? parentMode ?? (session === undefined ? undefined : this.overrideOf(session)) ?? this.defaultMode
     const workspaceRoot = this.sessionWorkspaceRoot(session)
-    const sourcePaths = mode === 'workspace-write' && session !== undefined
-      ? this.ctx.get('workspaceRegistry')?.list().find(workspace => workspace.sessionIds.includes(session.id))
-        ?.sourcePaths.filter(path => path !== workspaceRoot && path !== session.header.cwd)
-      : undefined
     const registrations = session === undefined ? undefined : this.writableRootRegistrations.get(session)
+    const sources = session !== undefined && mode === 'workspace-write' ? this.workspaceSources(session, workspaceRoot) : []
     const additionalWritableRoots = resolveAdditionalWritableRoots([
-      ...(this.additionalWritableRoots ?? []),
-      ...(sourcePaths ?? []),
-      ...(registrations?.values() ?? []),
+      ...(this.additionalWritableRoots ?? []), ...sources, ...(registrations?.values() ?? []),
     ])
     return {
       mode,
@@ -292,8 +311,8 @@ export class SandboxPolicyService extends Service {
    */
   initializeRequestedRoots(session: Session, roots: readonly SessionRootRequest[]): void {
     const state = this.requestedRootsProjectionHandle.stateOf(session)
-    if (state.roots !== null) throw new Error('sandbox-policy: Session directory requests are already captured')
-    if (state.started) throw new Error('sandbox-policy: cannot capture directory defaults after a turn has started')
+    if (state.roots !== null) throw new RootApprovalError('sandbox-policy: Session directory requests are already captured')
+    if (state.started) throw new RootApprovalError('sandbox-policy: cannot capture directory defaults after a turn has started')
     session.append('sandbox/roots-requested', { roots: requestedRootsSchema.parse(roots) })
   }
 

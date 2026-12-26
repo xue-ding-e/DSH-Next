@@ -22,6 +22,10 @@ Publish retained Desktop packages, change an existing release's rollout percenta
 
 The upstream [Publish Desktop](../../.github/upstream-workflows/desktop-publish.yml.disabled) handles initial publication. [Rollout & Website](../../.github/upstream-workflows/desktop-rollout.yml.disabled) handles published versions. Next archives both workflow definitions. The workflows own operator inputs, runner routing, credentials, and approval steps. Rollout installs only this workspace's production dependencies with lifecycle scripts disabled; invoke its entrypoints with Node from this package directory to avoid pnpm's automatic dependency repair.
 
+Production routing accepts the upstream `master` branch, the Next `main` branch and versioned `dsh-v*` tags. Next installers and update manifests use the [Next release process](../desktop/packaging/README.md#next-distribution).
+
+Linux x64 supports publication, rollout and rollback on stable, develop and nightly in test and production. Initial publication uploads the retained AppImage before `<channel>-linux.yml`. Only a production stable build can update the website installer at `desktop/dsh-latest-linux-x64.AppImage`.
+
 The dependency-free preflights run before installation. Their executable regression check is:
 
 ```sh
@@ -47,6 +51,7 @@ Tests under `apps/desktop` may reuse the publisher's loopback COS fixture. Publi
 
 ## Limitations
 
+- After a feed PUT, publication and rollout retry mismatched or missing reads after 1, 2 and 5 seconds. A final mismatch logs up to the first 3,000 UTF-16 code units of the last response body as a JSON string, or null for a missing feed. GET errors stop verification immediately.
 - This private tool is not published to npm and does not generate a standalone artifact. Workflow checkouts must contain the shared lockfile and workspace metadata.
 - Isolated-install and preflight tests do not authorize a production write or prove that an installer upgrades a real client.
 

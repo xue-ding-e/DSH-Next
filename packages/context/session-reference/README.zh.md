@@ -30,7 +30,7 @@ kind: "package-reference"
 <a id="mention-syntax"></a>
 ### mention 语法
 
-规范 mention 是 Markdown 形式的 `@[label](dsh-session:<base64url 编码的 id>)`，或裸 `dsh-session:` URI；每个 JavaScript 字符串会话 id 都能精确往返。服务会把 mention 改写为消息中可读的 `@label` 文本，并返回结构化引用。显式 Markdown mention 会拒绝格式错误的 URI；空或只含标点符号的 scheme mention 仍是普通讨论文本。
+规范 mention 是 Markdown 形式的 `@[label](dsh-session:<base64url 编码的 id>)`，或裸 `dsh-session:` URI；每个 JavaScript 字符串会话 id 都能精确往返。服务会把 mention 改写为消息中可读的 `@label` 文本，并返回结构化引用。显式 Markdown mention 会拒绝格式错误的 URI；空或只含标点符号的 scheme mention 仍是普通讨论文本。已经知道会话 id 的浏览器代码通过 `@deepseek-ai/dsh-session-reference/grammar` 入口格式化同样的 mention，该入口不携带宿主运行时。
 
 纯子路径 `@deepseek-ai/dsh-session-reference/uri` 在浏览器和 Node 中提供 `encodeSessionReferenceUri`、`decodeSessionReferenceUri`、`formatSessionReferenceMention` 与 `parseSessionReferenceText`。它使用标准 UTF-8 和 base64 API，不加载 Host 插件。宿主与浏览器拖拽源共用同一套规范 JSON 字符串编码；接收方可根据会话 id 和 label 重新生成 mention，拒绝字段不匹配的载荷。
 
@@ -40,7 +40,7 @@ kind: "package-reference"
 
 引用被截断时，可选的 spill 后端会在目标会话下保存完整的已捕获文本投影。有界预览 JSON 之外的独立省略通知给出精确的 `omittedMessages` 与 `omittedBytes`，以及保存后的定位信息和 `retrievalHint`，或区分未配置存储与保存失败的不可用结果。该通知属于同一条持久上下文消息。完整 transcript（文本记录）携带相同的不受信任背景警告与捕获元数据，包括 `capturedFormatVersion`。每条消息使用每行至多 64 个 Unicode 码点的 JSON 字符串片段；解码并拼接其片段即可恢复精确文本，包括原始换行。这种固定存储格式使很长的单行文本也可通过分页文件读取来检查。
 
-远程调用时，Host 检查目标会话的发送权限及每个来源会话的历史读取权限，在异步读取后及提供上下文前再次检查。非所有者的引用被截断时，仅提供有长度限制的预览和省略说明。只有本地请求和所有者请求可以保存完整快照。
+远程调用时，Host 检查目标会话的 `session/prompt` 权限，以及每个来源会话的 `session/events` 历史读取权限，在异步读取后及提供上下文前再次检查。非所有者的引用被截断时，仅提供有长度限制的预览和省略说明。只有本地请求和所有者请求可以保存完整快照。
 
 ### 查找可引用的会话
 
@@ -83,7 +83,8 @@ kind: "package-reference"
 |---|---|
 | [`src/index.ts`](src/index.ts) | `SessionReferenceResolver`：pre-step 监听器、候选发现、准备 |
 | [`src/config.ts`](src/config.ts) | `Config` schema、`SessionReferenceError` 错误分类体系 |
-| [`src/uri.ts`](src/uri.ts) | `dsh-session:` URI 编解码、mention 格式化与解析 |
+| [`src/grammar.ts`](src/grammar.ts) | 浏览器安全的 `dsh-session:` URI 编码与 mention 格式化 |
+| [`src/uri.ts`](src/uri.ts) | `dsh-session:` URI 解码与 mention 解析 |
 | [`src/projection.ts`](src/projection.ts) | 当前表层投影与字节预算保留 |
 | [`src/serialization.ts`](src/serialization.ts) | 快照载荷的标签安全 JSON 转义 |
 | [`src/spill.ts`](src/spill.ts) | 完整 transcript 序列化与模型可见省略通知 |

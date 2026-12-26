@@ -5,9 +5,10 @@
     "outDir": "lib/types",
     "tsBuildInfoFile": "lib/tsconfig.client.tsbuildinfo"
   },
-  "files": ["src/uri.ts", "src/config.ts", "src/types.ts"],
+  "files": ["src/grammar.ts", "src/uri.ts", "src/config.ts", "src/types.ts"],
   "references": [
     { "path": "../../util/brand" },
+    { "path": "../../util/crypto" },
     { "path": "../../core/session" },
     { "path": "../../llm/llm" }
   ]

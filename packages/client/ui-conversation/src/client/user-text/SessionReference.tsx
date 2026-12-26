@@ -1,5 +1,5 @@
 /** Sent Session references share pointer preferences with the composer and retain local failure feedback. */
-import { useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { Button, Modal, ReferenceChip } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -32,10 +32,11 @@ export function SessionReference({ node, raw, interactive, useReferenceNavigatio
   const preference = useReferenceNavigation(value => value)
   const gesture = useRef(new ReferenceGesture())
   const [failed, setFailed] = useState(false)
-  const open = (): void => {
+  const dismissFailure = useCallback(() => { setFailed(false) }, [])
+  const open = useCallback((): void => {
     try { openSessionReference(raw, node.data.sessionId); setFailed(false) }
     catch (_error: unknown) { setFailed(true) }
-  }
+  }, [node.data.sessionId, openSessionReference, raw])
   const contents = <ReferenceChip appearance="session" label={node.data.label} title={raw} />
   if (!interactive) return contents
   return <>
@@ -60,9 +61,9 @@ export function SessionReference({ node, raw, interactive, useReferenceNavigatio
         open()
       }}
     >{contents}</span>
-    {failed && <Modal open onClose={() => { setFailed(false) }} closeLabel={t('reference.open.close')}
+    {failed && <Modal open onClose={dismissFailure} closeLabel={t('reference.open.close')}
       title={t('reference.open.title')} description={t('reference.open.failed')}
-      footer={<><Button variant="outline" onClick={() => { setFailed(false) }}>{t('reference.open.close')}</Button>
+      footer={<><Button variant="outline" onClick={dismissFailure}>{t('reference.open.close')}</Button>
         <Button variant="primary" onClick={open}>{t('reference.open.retry')}</Button></>}
     />}
   </>

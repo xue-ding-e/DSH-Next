@@ -12,6 +12,7 @@
     { "path": "../../core/agent" },
     { "path": "../../core/session" },
     { "path": "../../session-query/session-query" },
+    { "path": "../../util/error" },
     { "path": "../../llm/llm" },
     { "path": "../../attachment/attachment" },
     { "path": "../../interaction/commands" },

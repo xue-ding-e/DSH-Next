@@ -8,7 +8,7 @@
     "src"
   ],
   "references": [
-    { "path": "../../context/file-reference" },
+    { "path": "../../context/file-reference/tsconfig.client.json" },
     {
       "path": "../../../vendor/cordis"
     },
@@ -41,6 +41,9 @@
     },
     {
       "path": "../../util/workspace-path"
+    },
+    {
+      "path": "../../session/working-directory"
     },
     {
       "path": "../../api/workspace-files/tsconfig.client.json"

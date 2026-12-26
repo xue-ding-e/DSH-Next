@@ -1,19 +1,8 @@
 /**
- * Permission preset plugin, browser half — a popupSelect DECORATION hung on
- * the host `/permission` command: one flat list of presets, current value
- * marked active, a pick executes the switch. One process catalog directory is
- * shared with the composer slot; Session projection carries current value
- * only. The decoration owns only the
- * bare invocation; the host command keeps its catalog row, the argued path
- * (`/permission <preset>` still switches directly), and the lifecycle
- * logging. Options read the process catalog and the active mark reads the
- * session's `permissions` projection; a
- * pick submits the `/permission <preset>` command line, so both surfaces
- * write through one path and the pushed projection frame is the one
- * confirmation. The Full access row carries the same explicit risk gate as
- * the composer chip; the shared popup shell owns the modal mechanics.
- * The General-settings row separately writes the default preset for sessions
- * created later through the host Settings API.
+ * Handles bare /permission and shares the composer's catalog and full-access confirmation. Submit through
+ * the Host command and treat the Session projection as confirmation. Settings changes the default for
+ * future Sessions only.
+ * @see [The picker](../../README.md#the-picker)
  */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-resources/client'
@@ -27,7 +16,7 @@ import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import type { PermissionCatalog, PermissionSelection } from '@deepseek-ai/dsh-permission-presets/client'
 // Direct dependency: catalog settlements are fenced by the actual connection
 // generation rather than by a parallel domain counter.
-import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
+import type {} from '@deepseek-ai/dsh-client-connection/client'
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 // Type-only: the settings slot types (this package registers a General row).
@@ -38,8 +27,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 // Type-only: pulls the ctx.remote merge and the forwarded-event key face
 // (the settings invalidation rides the allowlist) into this program.
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
-import type { CommandUiContract, SelectOption } from '@deepseek-ai/dsh-client-ui-commands/client'
-import type { ClientSessionContext } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
+import type { SelectOption } from '@deepseek-ai/dsh-client-commands/client'
+import type { ClientSessionContext } from '@deepseek-ai/dsh-client-input-trigger/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { PermissionCatalogDirectory } from './catalog.ts'
 import { PermissionSelect } from './PermissionSelect.tsx'
@@ -64,7 +53,7 @@ export type {
 /** Required services (cordis fiber inject). */
 export const inject = [
   'commandUi', 'connection', 'sessions', 'slots', 'locale', 'remote',
-  'remote.permissionPresets', 'remote.settings',
+  'remote:permissionPresets', 'remote:settings',
   'configForms', 'settingsSchema',
 ]
 
@@ -117,7 +106,7 @@ function optionsOf(
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
-  ctx.inject(['resources', 'workspaces', 'remote.session'], (scope) => {
+  ctx.inject(['resources', 'workspaces', 'remote:session'], (scope) => {
     const directories = new DirectoryCommands(scope.remote.session)
     scope.effect(() => scope.resources.register(directories.provider), 'ui-permission: directory resources')
     scope.effect(() => () => { directories.dispose() }, 'ui-permission: directory requests')
@@ -125,20 +114,19 @@ export function apply(ctx: ClientContext): void {
     scope.remote.$on('api-session/directories-changed', (sessionId) => { directories.invalidate(sessionId) })
     scope.remote.$on('api-session/removed', (sessionId) => { directories.replaceLifetime(sessionId) })
     scope.remote.$on('api-session/added', (summary) => { directories.replaceLifetime(summary.sessionId) })
-    const connection = scope.get('connection') as ConnectionHandle
+    const connection = scope.connection
     scope.effect(() => connection.generation.subscribe(() => { directories.reset() }), 'ui-permission: directory connection')
     scope.slots.inject('conversation.session.header.utilities', () => scope.slots.register({
       name: 'conversation.session.header.utilities', id: 'session-directories', order: 150,
       locale: 'permission.directories',
-      children: { 'session.directories.directoryFlow': { kind: 'single', scope: 'root' } },
       inject: (sessionId: SessionId): SessionDirectoriesInjected => ({
         sessionId, address: directoryAddress(sessionId),
         hooks: {
           workspaceList: scope.workspaces.list, directoryLifetime: directories.lifetimeOf(sessionId),
           directoryConnection: directories.connection, directoryChange: directories.changes,
           directoryFlow: {
-            getSnapshot: () => scope.slots.entries('session.directories.directoryFlow').length > 0,
-            subscribe: listener => scope.slots.subscribe('session.directories.directoryFlow', listener),
+            getSnapshot: () => scope.slots.entries('workspace.dialogs.directoryFlow').length > 0,
+            subscribe: listener => scope.slots.subscribe('workspace.dialogs.directoryFlow', listener),
           },
         },
         replace: (roots, revision) => directories.replace(sessionId, roots, revision),
@@ -149,7 +137,7 @@ export function apply(ctx: ClientContext): void {
       }),
     }, SessionDirectories))
   })
-  const command = ctx.get('commandUi') as CommandUiContract
+  const command = ctx.commandUi
   const sessions = ctx.sessions
   const accessDictionaries = {
     zh: accessZh,

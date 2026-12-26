@@ -25,13 +25,13 @@ Desktop 可以使用私有凭据访问 Host，无需浏览器 Token 交换。凭
 <a id="use-this-package"></a>
 ## 使用
 
-Desktop 启动 owner 收到父进程的私有凭据后，通过 Cordis 挂载插件。它注入 `connection` 创建 Peer，通过 `connection.authentication` 注册 Provider；Connection 插件提供这两个服务。配置仅在内存中交付，而非写入 profile 或设置文件。
+Desktop 启动 owner 收到父进程的私有凭据后，通过 Cordis 挂载插件。它注入 `connection` 创建 Peer，通过 `connection:authentication` 注册 Provider；Connection 插件提供这两个服务。配置仅在内存中交付，而非写入 profile 或设置文件。
 
 | 字段 | 默认值 | 含义 |
 |---|---|---|
 | `readSecret` | 必填 | 返回已在父进程私有 IPC 通道上通过校验的凭据的函数 |
 
-Provider 接受单个与自身凭据匹配的 `dsh-desktop-session` Cookie 值。重复值、格式错误和不匹配凭据均拒绝。认证成功的 HTTP 和 WebSocket 准入复用已有 Peer。插件卸载移除 Provider 注册，并通过原 Connection 生命周期结束该 Peer。
+Provider 接受单个与自身凭据匹配的 `dsh-desktop-session` Cookie 值。重复值、格式错误和不匹配凭据均拒绝。认证成功的 HTTP 和 WebSocket 准入复用已有 Peer。只有这个通过认证的 Peer 可以在注册有效期内使用浏览器专属功能。插件卸载移除 Provider 注册，并通过原 Connection 生命周期结束该 Peer。
 
 -----
 

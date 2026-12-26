@@ -136,7 +136,7 @@ export class DirectoryCommands {
    */
   async cancel(sessionId: SessionId, nonce: string): Promise<void> {
     const result = await this.remote.cancelRoots({ sessionId, nonce }, this.lifetime.signal)
-    if (!result.ok) throw new Error(result.error.message)
+    if (!result.ok) throw result.error
   }
 
   private async command<T>(sessionId: SessionId, run: (signal: AbortSignal) => Promise<RemoteResult<T>>, refresh = true): Promise<T> {
@@ -148,7 +148,7 @@ export class DirectoryCommands {
       const result = await run(signal)
       signal.throwIfAborted()
       if (refresh) this.invalidate(sessionId)
-      if (!result.ok) throw new Error(result.error.message)
+      if (!result.ok) throw result.error
       return result.value
     } finally {
       if (this.pending.get(sessionId) === operation) this.pending.delete(sessionId)

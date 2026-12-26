@@ -36,6 +36,10 @@ export function QuestionNotification({
 }: QuestionNotificationProps) {
   const error = useNotificationError(value => value)
   if (error === null) return null
-  return <Toast key={error.seq} text={t(error.kind === 'native' ? 'notification.failed'
-    : error.kind === 'close' ? 'notification.closeFailed' : 'notification.openFailed')} holdMs={8000} onDone={dismissError} />
+  const messages = {
+    native: 'notification.failed',
+    close: 'notification.closeFailed',
+    open: 'notification.openFailed',
+  } as const
+  return <Toast key={error.seq} text={t(messages[error.kind])} holdMs={8000} onDone={dismissError} />
 }

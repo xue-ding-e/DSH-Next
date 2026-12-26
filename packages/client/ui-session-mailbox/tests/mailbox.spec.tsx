@@ -1,5 +1,5 @@
-import { draftPartition, sessionDraftStore } from '../src/client/drafts.ts'
 // @vitest-environment jsdom
+import { draftPartition, sessionDraftStore } from '../src/client/drafts.ts'
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { SessionId } from '@deepseek-ai/dsh-session'

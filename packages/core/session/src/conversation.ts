@@ -1,5 +1,6 @@
 /** User-facing conversation generations over the append-only Session log. */
 
+import { isReplacementSurfaceEvent } from './surface.ts'
 import type { ConversationOp, SessionEvent, SessionSeq, SurfaceEvent } from './types.ts'
 
 /** One committed user-facing replacement and the event that committed it. */
@@ -21,38 +22,38 @@ export interface ConversationHiddenRange {
 export function isConversationReplacementEvent(
   event: SessionEvent,
 ): event is SurfaceEvent & { conversationOp: ConversationOp } {
-  const conversationOp = (event as SessionEvent & { conversationOp?: { op?: unknown } }).conversationOp
-  return event.type === 'user/message'
-    && event.surfaceOp !== undefined
-    && event.surfaceOp !== 'append'
-    && conversationOp?.op === 'replace'
+  return event.type === 'user/message' && isReplacementSurfaceEvent(event) && event.conversationOp?.op === 'replace'
+}
+
+/** Replay and append callers report a malformed event through their own typed failures. */
+function invalidConversation(message: string): Error {
+  return /* plain-error: The enclosing log reader classifies malformed event metadata as storage corruption. */ new Error(message)
 }
 
 /**
  * Validate one candidate's conversation metadata against the preceding log.
  * @param log - events already committed before the candidate event.
  * @param event - candidate event to validate.
+ * @throws when a replacement has invalid metadata or cites events outside the preceding log.
  */
 export function validateConversationEvent(log: readonly SessionEvent[], event: SessionEvent): void {
-  const op = (event as SessionEvent & { conversationOp?: unknown }).conversationOp
+  const op: unknown = event.conversationOp
   if (op === undefined) return
-  if (event.type !== 'user/message') throw new Error(`session event "${event.type}" cannot carry conversationOp`)
-  if (event.surfaceOp === 'append' || event.surfaceOp === undefined) {
-    throw new Error('conversation replacement requires a replacement surfaceOp')
+  if (event.type !== 'user/message') throw invalidConversation(`session event "${event.type}" cannot carry conversationOp`)
+  if (!isReplacementSurfaceEvent(event)) {
+    throw invalidConversation('conversation replacement requires a replacement surfaceOp')
   }
   if (op === null || typeof op !== 'object' || Array.isArray(op)
-    || Object.keys(op).length !== 3 || (op as { op?: unknown }).op !== 'replace') {
-    throw new Error('conversationOp must be an exact replace operation')
+    || Object.keys(op).length !== 3 || !('op' in op) || op.op !== 'replace' || !('start' in op) || !('end' in op)) {
+    throw invalidConversation('conversationOp must be an exact replace operation')
   }
-  const replacement = op as { op: 'replace'; start?: unknown; end?: unknown }
-  if (!Number.isSafeInteger(replacement.start) || (replacement.start as number) < 0
-    || !Number.isSafeInteger(replacement.end) || (replacement.end as number) < (replacement.start as number)) {
-    throw new Error('conversation replacement requires non-negative safe start <= end')
+  const { start, end } = op
+  if (typeof start !== 'number' || !Number.isSafeInteger(start) || start < 0
+    || typeof end !== 'number' || !Number.isSafeInteger(end) || end < start) {
+    throw invalidConversation('conversation replacement requires non-negative safe start <= end')
   }
-  const start = replacement.start as number
-  const end = replacement.end as number
   if (end >= event.seq || log[start]?.seq !== start || log[end]?.seq !== end) {
-    throw new Error('conversation replacement must reference an existing earlier event range')
+    throw invalidConversation('conversation replacement must reference an existing earlier event range')
   }
 }
 

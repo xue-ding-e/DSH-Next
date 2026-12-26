@@ -9,6 +9,9 @@
     "src"
   ],
   "references": [
+    { "path": "../../util/crypto" },
+    { "path": "../../util/values" },
+    { "path": "../../typert/protocol" },
     { "path": "../../util/text-search" },
     { "path": "../../util/brand" },
     { "path": "../../api/remote-access/tsconfig.host.json" },
@@ -40,16 +43,13 @@
       "path": "../../core/system-prompt"
     },
     {
-      "path": "../../compaction/compaction"
+      "path": "../../compaction/compaction/tsconfig.host.json"
     },
     {
       "path": "../../session-query/session-query"
     },
     {
       "path": "../../session/session-projection"
-    },
-    {
-      "path": "../../session/session-projection-cache"
     },
     {
       "path": "../../session/session-title"

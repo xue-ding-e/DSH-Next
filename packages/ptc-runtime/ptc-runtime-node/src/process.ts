@@ -8,15 +8,18 @@ import { captureStreamWrites, LogBuffer, makeInspect, makeBindingErrorClass, mak
 import type { BindingErrorConstructor, BindingInspection, ImageInspectOptions, PatchableStream } from './bootstrap.ts'
 import type { PtcImageWire } from './json-wire.ts'
 import { clearProgramEnvironment, filterRuntimeWarnings } from './environment.ts'
-import { createProgramEvaluator } from './evaluators/index.ts'
+import { createScopedReplEvaluator } from './evaluator/scoped-repl-evaluator.ts'
 import { ImportEvaluationEndedError } from './imports/evaluation-ended.ts'
-import type { ProgramEvaluator, ProgramImportHandler, ProgramImportResult } from './evaluators/types.ts'
+import type { ProgramEvaluator, ProgramImportHandler, ProgramImportResult } from './evaluator/types.ts'
 import { PROGRAM_PROTOCOL_VERSION, type ProgramResult, type HostMethods, type ProgramMethods } from './protocol.ts'
 
 const capturedObjectCreate = Object.create
 const capturedObjectDefineProperty = Object.defineProperty
 const capturedObjectFreeze = Object.freeze
 const nativeConsole = globalThis.console
+
+/** Process-level asynchronous error events handled by the child loop. */
+export type ProcessErrorEvent = 'unhandledRejection' | 'uncaughtException'
 
 /** Process-owned environment, output and directory control consumed by the child. */
 export interface ProgramProcess {
@@ -27,6 +30,8 @@ export interface ProgramProcess {
   chdir(directory: string): void
   /** Node's warning emitter; the child drops warnings from the runtime's own experimental features. */
   emitWarning?: typeof process.emitWarning
+  on?(event: ProcessErrorEvent, listener: (error: unknown) => void): void
+  off?(event: ProcessErrorEvent, listener: (error: unknown) => void): void
 }
 
 interface Evaluation {
@@ -48,7 +53,7 @@ interface Evaluation {
  * @returns After control closure and evaluator cleanup.
  */
 export async function runNodeMain(
-  stream: Duplex, maxMessageBytes: number, processState: ProgramProcess, defaultFormat: PtcProgramFormat = 'function-body',
+  stream: Duplex, maxMessageBytes: number, processState: ProgramProcess, defaultFormat: PtcProgramFormat = 'scoped-repl',
   importHandler?: ProgramImportHandler,
 ): Promise<void> {
   if (!Number.isSafeInteger(maxMessageBytes) || maxMessageBytes <= 0) throw new Error('invalid control message limit')
@@ -61,6 +66,35 @@ export async function runNodeMain(
   const unsettled = new Promise<never>(() => {})
   let evaluator: ProgramEvaluator | undefined
   let current: Evaluation | undefined
+  const pendingAsyncErrors: string[] = []
+  let pendingAsyncBytes = 0
+  const maxPendingAsyncBytes = Math.min(maxMessageBytes, 4096)
+  const idleErrorPrefix = '[background async error] '
+  const logWireBytes = (text: string): number => Buffer.byteLength(JSON.stringify({ t: 'q', m: 'log', a: [text] })) + 1
+  // Reserve both the birpc log envelope and the escaped newline overhead so connection.log never exceeds maxMessageBytes.
+  const idleLogOverhead = logWireBytes(`${idleErrorPrefix}\n`)
+  const recordIdleAsyncError = (error: unknown): void => {
+    const budget = maxPendingAsyncBytes - pendingAsyncBytes - idleLogOverhead
+    if (budget <= 0) return
+    const line = `${idleErrorPrefix}${String(prepareException(error, budget).error?.message)}\n`
+    pendingAsyncBytes += logWireBytes(line)
+    pendingAsyncErrors.push(line)
+  }
+  const handleAsyncFailure = (error: unknown): void => {
+    const active = context.getStore()
+    if (active !== undefined) {
+      if (active.active) active.finish(prepareException(error, active.maxOutputBytes - 2))
+      else if (active.reusable) recordIdleAsyncError(error)
+      return
+    }
+    if (current?.active) {
+      current.finish(prepareException(error, current.maxOutputBytes - 2))
+      return
+    }
+    recordIdleAsyncError(error)
+  }
+  processState.on?.('unhandledRejection', handleAsyncFailure)
+  processState.on?.('uncaughtException', handleAsyncFailure)
   const acceptsCalls = (evaluation: Evaluation): boolean => evaluation.active && !evaluation.revoked
   const host: Pick<HostMethods, 'invoke'> = {
     invoke: async (global, name, args) => {
@@ -125,6 +159,9 @@ export async function runNodeMain(
       const logs = new LogBuffer(data.maxOutputBytes,
         (text) => { void connection.log(text) }, () => { void connection.outputLimit() })
       const format = data.programFormat ?? defaultFormat
+      if (format !== 'scoped-repl') {
+        throw /* plain-error: internal child-process evaluator invariant */ new Error(`ptc-runtime-node: unsupported program format ${JSON.stringify(format)}`)
+      }
       const evaluation: Evaluation = {
         logs, maxOutputBytes: data.maxOutputBytes, active: true, reusable: data.retainsState, revoked: false,
         finish(result) {
@@ -136,6 +173,10 @@ export async function runNodeMain(
         },
       }
       current = evaluation
+      if (pendingAsyncErrors.length > 0) {
+        for (const entry of pendingAsyncErrors.splice(0)) logs.push(entry)
+        pendingAsyncBytes = 0
+      }
       const canContinue = (): boolean => {
         if (!evaluation.active) return false
         if (!evaluation.revoked) return true
@@ -146,29 +187,35 @@ export async function runNodeMain(
         try {
           processState.chdir(cwd)
           if (evaluator === undefined) {
-            evaluator = createProgramEvaluator(format, (error) => {
-              const active = context.getStore()
-              if (active?.active && error) active.finish(prepareException(error, active.maxOutputBytes - 2))
-            }, importHandler === undefined ? undefined : (request) => {
-              const active = context.getStore()
-              if (!active?.active) throw new ImportEvaluationEndedError(active?.reusable ?? true)
-              const result = importHandler(request)
-              const checkActive = (decision: ProgramImportResult): ProgramImportResult => {
-                if (!active.active) throw new ImportEvaluationEndedError(active.reusable, true)
-                return decision
-              }
-              return 'then' in result ? result.then(checkActive, (error: unknown) => {
-                if (!active.active) throw new ImportEvaluationEndedError(active.reusable, true)
-                throw error
-              }) : checkActive(result)
+            evaluator = createScopedReplEvaluator({
+              reportError: (error) => {
+                const active = context.getStore()
+                if (active?.active && error) active.finish(prepareException(error, active.maxOutputBytes - 2))
+              },
+              disableNodeApi: data.disableNodeApi === true,
+              ...importHandler === undefined ? {} : {
+                importHandler: (request) => {
+                  const active = context.getStore()
+                  if (!active?.active) throw new ImportEvaluationEndedError(active?.reusable ?? true)
+                  const result = importHandler(request)
+                  const checkActive = (decision: ProgramImportResult): ProgramImportResult => {
+                    if (!active.active) throw new ImportEvaluationEndedError(active.reusable, true)
+                    return decision
+                  }
+                  return 'then' in result ? result.then(checkActive, (error: unknown) => {
+                    if (!active.active) throw new ImportEvaluationEndedError(active.reusable, true)
+                    throw error
+                  }) : checkActive(result)
+                },
+              },
             })
-            // Context access must not reserve a function-body parameter named process.
-            Object.defineProperty(evaluator.globals, 'process', { configurable: true, writable: true, value: processState })
+            // Context access must not rely on a pre-existing process binding in evaluator globals.
+            if (!data.disableNodeApi) Object.defineProperty(evaluator.globals, 'process', { configurable: true, writable: true, value: processState })
             Object.defineProperty(evaluator.globals, 'inspect', {
               configurable: true, enumerable: true, value: programInspect,
             })
             Object.defineProperty(evaluator.globals, 'Image', { configurable: true, enumerable: true, value: Image })
-            if (format !== 'function-body') Object.defineProperty(evaluator.globals, 'console', {
+            Object.defineProperty(evaluator.globals, 'console', {
               configurable: true, enumerable: true, writable: true, value: nativeConsole,
             })
           }
@@ -231,6 +278,8 @@ export async function runNodeMain(
     await connection.ready(PROGRAM_PROTOCOL_VERSION)
     await closed.promise
   } finally {
+    processState.off?.('unhandledRejection', handleAsyncFailure)
+    processState.off?.('uncaughtException', handleAsyncFailure)
     evaluator?.close()
     connection.$close()
     context.disable()

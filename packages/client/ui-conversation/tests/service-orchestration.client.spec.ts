@@ -10,7 +10,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
 import { makeTranslate, RemoteError, SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
 import type {
-  BeginSubmissionInput, PendingSubmissionRetirement,
+  BeginSubmissionInput, PendingSubmissionRetirement, SessionFace,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { ComposerBlockRegistry } from '../src/client/input/blocks.ts'
@@ -51,12 +51,13 @@ async function bench(maxConcurrentFileUploads: number | 'absent' = 2) {
   const prompt = vi.fn((
     _content?: unknown, _mode?: unknown, _signal?: AbortSignal, _rpcId?: string,
   ) => Promise.resolve({ ok: true as const, value: { accepted: true as const } }))
-  const updateQueue = vi.fn(() => Promise.resolve({ ok: true as const, value: { accepted: true as const } }))
+  const updateQueue = vi.fn<SessionFace['updateQueue']>(async () => ({ ok: true, value: { accepted: true } }))
+  const resumeQueue = vi.fn(() => Promise.resolve({ ok: true as const, value: { accepted: true as const } }))
   const cancel = vi.fn(() => Promise.resolve({ ok: true as const, value: { accepted: true as const } }))
   const loadOlder = vi.fn(() => Promise.resolve())
   await runtime.sessions.add({
     id: 's1',
-    session: { prompt, updateQueue, cancel, loadOlder },
+    session: { prompt, updateQueue, resumeQueue, cancel, loadOlder },
   })
   const reference = runtime.sessions.retain('s1' as SessionId)
   await reference.ready
@@ -73,7 +74,7 @@ async function bench(maxConcurrentFileUploads: number | 'absent' = 2) {
   const root = runtime.ctx.get('conversation') as ConversationController
   const scoped = runtime.sessions.scope('s1')!.get('conversation') as ConversationController
   const shell = hub.shellFor(runtime.sessions.binding('s1')!)
-  return { runtime, fiber, root, scoped, hub, shell, prompt, updateQueue, cancel, loadOlder, reference, uploadLimit }
+  return { runtime, fiber, root, scoped, hub, shell, prompt, updateQueue, resumeQueue, cancel, loadOlder, reference, uploadLimit }
 }
 
 describe('ConversationController', () => {
@@ -99,10 +100,12 @@ describe('ConversationController', () => {
     const b = await bench()
     await b.scoped.send('hello')
     await b.scoped.updateQueue('item-1' as never, { kind: 'remove' })
+    await b.scoped.resumeQueue()
     await b.scoped.cancel()
     await b.scoped.loadOlder()
     expect(b.prompt).toHaveBeenCalledWith([{ type: 'text', text: 'hello' }], 'queue')
     expect(b.updateQueue).toHaveBeenCalledWith('item-1', { kind: 'remove' })
+    expect(b.resumeQueue).toHaveBeenCalledOnce()
     expect(b.cancel).toHaveBeenCalledOnce()
     expect(b.loadOlder).toHaveBeenCalledOnce()
     await b.runtime.dispose()
@@ -137,6 +140,9 @@ describe('ConversationController', () => {
     } as never)
     await expect(b.scoped.updateQueue('item-3' as never, { kind: 'remove' }))
       .rejects.toThrow('conversation.updateQueue failed: session/queue-item-not-found: claimed')
+    const broken = new RemoteError('gateway/internal', 'broken', {})
+    b.resumeQueue.mockResolvedValueOnce({ ok: false, error: broken } as never)
+    await expect(b.scoped.resumeQueue()).rejects.toBe(broken)
     await b.runtime.dispose()
   })
 
@@ -1145,6 +1151,7 @@ it('marks only a message sent from a blank Session as a new Session', async () =
 
 it.each([
   { preset: 'cordis', category: 'creator' },
+  { preset: 'chat', category: 'chat' },
   { preset: 'ptc', category: 'ptc' },
   { preset: 'minimal', category: 'minimal' },
   { preset: 'standard', category: 'standard' },
@@ -1235,8 +1242,11 @@ describe('InputHub pending queue recall', () => {
       b.shell.setDraft('must not overwrite the reserved draft')
       await vi.waitFor(() => { expect(b.shell.snapshot.draft).toBe('latest') })
       expect(b.shell.recallQueue()).toBe(false)
-      expect(b.updateQueue).toHaveBeenCalledExactlyOnceWith('latest', {
-        kind: 'recall', requestId: expect.any(String), expectedContent: latest.content,
+      const action = b.updateQueue.mock.calls[0]?.[1]
+      if (action?.kind !== 'recall') throw new Error('Expected a queue recall request')
+      expect(action.requestId).toEqual(expect.any(String))
+      expect(b.updateQueue).toHaveBeenCalledExactlyOnceWith(latest.id, {
+        kind: 'recall', requestId: action.requestId, expectedContent: latest.content,
       })
     } finally { await b.runtime.dispose() }
   })
@@ -1274,7 +1284,8 @@ it('rolls back a journal-commit-failed recall before retry, without leaking a re
   const b = await bench()
   const latest: UserMessage = { id: 'recover-observer' as MessageId, role: 'user', source: { kind: 'user' },
     content: [{ type: 'text', text: 'queued draft' }] }
-  const nativeRemoveItem = Storage.prototype.removeItem
+  const removeLocalItem = localStorage.removeItem.bind(localStorage)
+  const removeSessionItem = sessionStorage.removeItem.bind(sessionStorage)
   const removeItem = vi.spyOn(Storage.prototype, 'removeItem')
   let failedKey: string | undefined
   try {
@@ -1295,14 +1306,16 @@ it('rolls back a journal-commit-failed recall before retry, without leaking a re
           throw new Error('synthetic journal failure')
         }
       }
-      nativeRemoveItem.call(this, key)
+      if (this === localStorage) removeLocalItem(key)
+      else removeSessionItem(key)
     })
     expect(b.shell.recallQueue()).toBe(true)
     await vi.waitFor(() => { expect(b.shell.notices.getSnapshot()?.level).toBe('error') })
     expect(failedKey).toBeDefined()
     expect(removeItem).toHaveBeenCalledWith(failedKey)
     const identity = JSON.parse(localStorage.getItem(failedKey!)!) as { version: number; itemId: string; requestId: string }
-    expect(identity).toEqual({ version: 1, itemId: latest.id, requestId: expect.any(String) })
+    expect(identity.requestId).toEqual(expect.any(String))
+    expect(identity).toEqual({ version: 1, itemId: latest.id, requestId: identity.requestId })
     expect(failedKey).toBe(`dsh.conversation.recall/s1/${encodeURIComponent(identity.requestId)}`)
     expect(b.updateQueue).toHaveBeenCalledExactlyOnceWith(latest.id, {
       kind: 'recall', requestId: identity.requestId, expectedContent: latest.content,

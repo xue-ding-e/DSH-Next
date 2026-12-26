@@ -36,6 +36,9 @@
       "path": "../ui-slots"
     },
     {
+      "path": "../../util/error"
+    },
+    {
       "path": "../../core/session"
     },
     {

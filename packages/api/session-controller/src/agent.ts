@@ -365,6 +365,7 @@ export class ApiSessionAgentController {
       if (!await this.namesDirectory(observed.header.cwd, request.cwd)) {
         throw new ApiSessionCwdConflict(sessionId, request.cwd, observed.header.cwd)
       }
+      // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
       reusable = request.reusable(sessionId) && !observed.events.some(event => event.type === 'turn/start')
     }
     const composition = await this.composeAgent(request.agentPreset)
@@ -420,7 +421,7 @@ export class ApiSessionAgentController {
     }
   }
 
-  /** Whether no turn has started, by the predicate the preset registry's `select` enforces. */
+  /** Whether no turn has started or is running. */
   private isBlank(session: Session): boolean {
     const boundary = this.ctx.agents.turnBoundaryOf(session)
     return boundary.openTurnStartSeq === null && boundary.lastTurn === 0
@@ -456,7 +457,7 @@ export class ApiSessionAgentController {
       },
       setup: requestedRoots === undefined ? composition.setup : async (scope, agent) => {
         const policy = scope.get('sandboxPolicy')
-        if (policy === undefined) throw new Error('Session directory defaults require sandbox-policy')
+        if (policy === undefined) throw new RemoteError('gateway/internal', 'Session directory defaults require sandbox-policy', {})
         const commit = await composition.setup(scope, agent)
         policy.initializeRequestedRoots(agent.session, requestedRoots)
         return commit
@@ -478,7 +479,11 @@ export class ApiSessionAgentController {
     return recorded === requested || (recorded !== undefined && recorded === await this.canonical(requested))
   }
 
-  private agentOptions(): AgentOptions {
+  /**
+   * Agent options every Agent this controller creates or resumes receives.
+   * @returns options whose provider, model, and reasoning effort are read from the default selection on each access.
+   */
+  agentOptions(): AgentOptions {
     const defaults = this.ctx.agentDefaultModel
     // A Session that records no selection or request follows default changes.
     return {

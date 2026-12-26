@@ -213,15 +213,40 @@ export async function pinBrowserClock(page: Page): Promise<void> {
  * scenarios asserting the Chinese surface advertise
  * {@link ZH_BROWSER_LOCALE} instead. The context uses Asia/Shanghai to preserve
  * the recorded Web user-source timezone independently of the host timezone.
- * The page {@link startWithSessionPanelHidden | starts with the Session panel hidden}.
+ * The page {@link startWithSessionPanelHidden | starts with the Session panel hidden} and
+ * {@link startWithComposerPresetNoticeDismissed | with the composer preset notice dismissed}.
  * @param browser - Playwright browser owning the page.
  * @param height - Viewport height; width is fixed to the lane baseline.
+ * @param options - `composerPresetNotice: 'pending'` leaves that notice for a scenario about it.
  * @returns the initialized page.
  */
-export async function newEnglishPage(browser: Browser, height = 1000): Promise<Page> {
+export async function newEnglishPage(
+  browser: Browser,
+  height = 1000,
+  options: { readonly composerPresetNotice?: 'pending' } = {},
+): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 1680, height }, locale: 'en-US', timezoneId: 'Asia/Shanghai' })
   await startWithSessionPanelHidden(page)
+  if (options.composerPresetNotice !== 'pending') await startWithComposerPresetNoticeDismissed(page)
   return page
+}
+
+/**
+ * Have a page start as a reader who dismissed the composer preset notice has
+ * it, unless the origin already stores that fact. Seeded Sessions record no
+ * agent preset, so their composer would otherwise carry the notice, which
+ * covers part of the editor until the reader turns to it; a scenario about
+ * the conversation alone clicks straight into the editor.
+ * @param page - a page that has not navigated yet.
+ */
+export async function startWithComposerPresetNoticeDismissed(page: Page): Promise<void> {
+  await page.addInitScript((key) => {
+    try {
+      if (localStorage.getItem(key) === null) localStorage.setItem(key, 'true')
+    } catch (_storageUnavailable) {
+      // Documents without storage access, such as about:blank, have no composer to show the notice in.
+    }
+  }, COMPOSER_PRESET_NOTICE_DISMISSED_KEY)
 }
 
 /**
@@ -251,6 +276,17 @@ export async function scrollIntoView(target: Locator): Promise<void> {
     element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
     return true
   }), { timeout: 10_000 }).toBe(true)
+}
+
+/**
+ * Detect a read of older Session events in a browser request.
+ * @param request - Request observed by Playwright.
+ * @returns whether the caller supplied the backwards pagination cursor.
+ */
+export function isOlderSessionEventsRequest(request: Request): boolean {
+  if (new URL(request.url()).pathname !== '/api/session/events') return false
+  const frame = request.postDataJSON() as { payload?: { args?: { request?: { beforeSeq?: number } } } } | null
+  return frame?.payload?.args?.request?.beforeSeq !== undefined
 }
 
 /**
@@ -350,18 +386,17 @@ export async function revealNavigationDrawer(page: Page, locale: 'en' | 'zh' | '
 }
 
 /**
- * Drive the hero's workspace picker through the composed directory dialog
- * until the live composer unlocks. A fresh world has no Workspace, so the boot
- * lands in the Workspace-trigger view state (startup auto-selection has nothing to
- * select); every scenario that types into the composer must connect one
- * first. With nothing to list, activating the composer surface raises the dialog directly —
- * adding a workspace is the picker's only entry. The directory is staged here
- * and adopted through the path editor, which is idempotent across the repeated
- * connects a scenario may make; creating a folder from inside the dialog (the
- * product's other half of the same route) is covered by
- * workspace-management.e2e.ts. The default name 'workspace' keeps the session
- * header cwd at <root>/workspace, the materialization proof several scenarios
- * assert.
+ * Open the in-page directory browser from the Add workspace dialog.
+ * @param page - English Web page showing the folder chooser action.
+ */
+export async function chooseWorkspaceFolder(page: Page): Promise<void> {
+  await page.getByRole('dialog', { name: 'Add workspace', exact: true })
+    .getByRole('button', { name: 'Choose folder', exact: true }).click()
+}
+
+/**
+ * Add a workspace through the sidebar and choose its directory in the browser.
+ * Adopting a path again selects its existing workspace. The default Session starts in <root>/workspace.
  * @param page - the page under test.
  * @param root - host directory the workspace folder is staged in (the scaffold's `workspaceCwd`).
  * @param name - folder name staged and adopted as the workspace.
@@ -370,9 +405,8 @@ export async function connectFreshWorkspace(page: Page, root: string, name = 'wo
   mkdirSync(join(root, name), { recursive: true })
   await revealNavigationDrawer(page, 'en')
   await page.getByRole('button', { name: 'Add workspace', exact: true }).click()
-  await page.getByRole('dialog', { name: 'Add workspace', exact: true })
-    .getByRole('button', { name: 'Choose folder', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: 'Select Workspace Directory' })
+  await chooseWorkspaceFolder(page)
+  const dialog = page.getByRole('dialog', { name: 'Select folder', exact: true })
   await dialog.waitFor({ timeout: 10_000 })
   await dialog.getByRole('button', { name: 'Edit path' }).click()
   const pathInput = dialog.getByRole('textbox', { name: 'Edit path' })
@@ -401,7 +435,7 @@ export async function connectFreshWorkspaceZh(page: Page, root: string, name = '
   await page.getByRole('button', { name: '添加工作区', exact: true }).click()
   await page.getByRole('dialog', { name: '添加工作区', exact: true })
     .getByRole('button', { name: '选择文件夹', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: '选择工作区目录' })
+  const dialog = page.getByRole('dialog', { name: '选择文件夹', exact: true })
   await dialog.waitFor({ timeout: 10_000 })
   await dialog.getByRole('button', { name: '编辑路径' }).click()
   const pathInput = dialog.getByRole('textbox', { name: '编辑路径' })
@@ -535,6 +569,9 @@ export async function openSettings(page: Page, locale: 'en' | 'zh' | 'ja'): Prom
 /** localStorage key of the Session panel's docking preference, which the header toggle flips. */
 export const SESSION_PANEL_DOCKING_KEY = 'dsh.sessionPanel.pinned'
 
+/** localStorage key recording that the composer preset notice was dismissed in this browser. */
+export const COMPOSER_PRESET_NOTICE_DISMISSED_KEY = 'dsh.agent-preset.composer-notice-dismissed'
+
 /** The Session panel toggle in the Session header. */
 export function sessionPanelToggle(page: Page): Locator {
   return page.locator('[data-session-panel-toggle]')
@@ -600,7 +637,7 @@ export async function foldControlLayout(control: Locator, row: Locator, name: st
   expanded: string | null
 }> {
   const rowBox = await row.evaluate((element, selector) => {
-    const mark = element.querySelector('[data-state]')!.getBoundingClientRect()
+    const mark = (element.querySelector('[data-state], [data-activity-icon]') ?? element.querySelector('[data-activity-status-slot]'))!.getBoundingClientRect()
     return {
       height: element.getBoundingClientRect().height,
       markCenter: mark.left + mark.width / 2,
@@ -639,4 +676,33 @@ export async function hideSessionPanel(page: Page): Promise<void> {
  */
 export function fullscreenBox(viewport: { width: number; height: number }): { x: number; y: number; width: number; height: number } {
   return { x: -1, y: 0, width: viewport.width + 1, height: viewport.height }
+}
+
+/**
+ * Wait for one panel state, reporting the container's rendered text when it never arrives.
+ * A bare locator timeout says nothing about what the panel showed instead, which is the one fact a
+ * panel-state failure needs.
+ * @param locator - the state's element.
+ * @param state - whether the element must appear or leave.
+ * @param container - the panel region whose text describes the state that rendered instead.
+ * @param expectation - the state the wait proves, in words.
+ */
+export async function waitReporting(
+  locator: Locator,
+  state: 'visible' | 'detached',
+  container: Locator,
+  expectation: string,
+): Promise<void> {
+  try {
+    await locator.waitFor({ state })
+  } catch (error) {
+    let rendered = 'unreadable'
+    try {
+      // Bounded: the panel may be leaving too, and the wait above already spent the budget.
+      rendered = (await container.innerText({ timeout: 1_000 })).replace(/\s+/g, ' ').trim()
+    } catch (_unreadable) {
+      // The container itself left the page; the original timeout still reports where.
+    }
+    throw new Error(`${expectation}; the panel rendered "${rendered}"`, { cause: error })
+  }
 }

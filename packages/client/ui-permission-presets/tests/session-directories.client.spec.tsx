@@ -20,6 +20,8 @@ import { directoriesZh } from '../src/client/directories-locales.ts'
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => { cleanup(); for (const dispose of cleanups.splice(0).reverse()) await dispose() })
 
+// Cold Host transforms share the runner with other shards. Match the Session controller's cold-boot budget.
+const HOST_IMPORT_TIMEOUT_MS = 60_000
 let createDirectoryHost: DirectoryHostFactory
 
 beforeAll(async () => {
@@ -28,7 +30,7 @@ beforeAll(async () => {
   const hostModule = '../../../api/session-controller/tests/root-permissions-ui-bridge.ts'
   const hostExports = await import(hostModule) as { createDirectoryHost: DirectoryHostFactory }
   createDirectoryHost = hostExports.createDirectoryHost
-})
+}, HOST_IMPORT_TIMEOUT_MS)
 
 async function setup(withWorkspace = false) {
   const host: DirectoryHostBridge = await createDirectoryHost()
@@ -79,13 +81,14 @@ async function setup(withWorkspace = false) {
     prepare: () => commands.prepare(host.sessionId), confirm: nonce => commands.confirm(host.sessionId, nonce),
     cancel: nonce => commands.cancel(host.sessionId, nonce), abort: () => { commands.abort(host.sessionId) },
     refresh: () => { commands.invalidate(host.sessionId) }, t: makeTranslate(directoriesZh),
-    renderSlot: (_name, owner) => {
+    renderFactorySlot: (name, owner) => {
+      expect(name).toBe('directory.browser')
       const flow = owner as object as DirectoryFlowOwnerProps
       pickerOwner = flow
       return flow.open ? <button onClick={() => { flow.onPicked(pickedDirectory) }}>fixture choose directory</button> : null
     },
   } satisfies Pick<SessionDirectoriesProps, 'sessionId' | 'address' | 'useWorkspaceList' | 'useDirectoryConnection' | 'useDirectoryChange'
-    | 'useDirectoryLifetime' | 'useDirectoryFlow' | 'replace' | 'saveDefaults' | 'prepare' | 'confirm' | 'cancel' | 'abort' | 'refresh' | 't' | 'renderSlot'>
+    | 'useDirectoryLifetime' | 'useDirectoryFlow' | 'replace' | 'saveDefaults' | 'prepare' | 'confirm' | 'cancel' | 'abort' | 'refresh' | 't' | 'renderFactorySlot'>
     & { useResource: (address: string) => ResourceSnapshot<SessionRootsState>; useSession: unknown }
   render(<SessionDirectories {...props as SessionDirectoriesProps} />)
   fireEvent.click(screen.getByRole('button', { name: '管理目录' }))

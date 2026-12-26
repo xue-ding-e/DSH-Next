@@ -37,7 +37,7 @@
       "path": "../../client/store"
     },
     {
-      "path": "../../client/ui-commands"
+      "path": "../../client/commands"
     },
     {
       "path": "../../client/ui-conversation/tsconfig.client.json"
@@ -64,7 +64,7 @@
       "path": "../../client/ui-slots"
     },
     {
-      "path": "../../client/ui-tool"
+      "path": "../../client/ui-tool/tsconfig.client.json"
     },
     {
       "path": "../../core/session"

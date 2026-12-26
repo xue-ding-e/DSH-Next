@@ -29,19 +29,26 @@ export function createWorkspaceFolderOpener(
       const before = workspaces.list.getSnapshot()
       const workspace = before.phase === 'ready' && before.state === 'idle'
         ? before.items.find(item => item.workspaceId === workspaceId) : undefined
-      if (workspace === undefined) throw new Error('Workspace is unavailable')
+      if (workspace === undefined) {
+        failed()
+        return
+      }
       const path = workspace.sourcePaths?.[0] ?? workspace.path
       const capability = await remote.canOpenWorkspacePath()
       signal.throwIfAborted()
-      if (!capability.ok || !capability.value) throw new Error('Native folder opening is unavailable')
+      if (!capability.ok || !capability.value) {
+        failed()
+        return
+      }
       const current = workspaces.list.getSnapshot()
       if (current.phase !== 'ready' || current.state !== 'idle'
         || !current.items.some(item => item.workspaceId === workspaceId
           && (item.sourcePaths?.[0] ?? item.path) === path)) {
-        throw new Error('Workspace changed before folder opening')
+        failed()
+        return
       }
       const result = await remote.openWorkspacePath({ path }, signal)
-      if (!result.ok) throw new Error('Native folder opening failed')
+      if (!result.ok && !signal.aborted) failed()
     }
     void open().catch(() => {
       if (!signal.aborted) failed()

@@ -1,4 +1,5 @@
-import { toolFileInject, type ToolFileInjected } from '../file-menu.ts'
+import { useCallback } from 'react'
+import { toolFileTarget, toolFileInject, type ToolFileInjected } from '../file-menu.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { IconEditOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -32,7 +33,7 @@ function contentKilobytes(block: FileMutationRowProps['block']): number | null {
  * settlement, with the applied diff available once the call settles.
  */
 export function FileMutationRow({
-  toolName, block, cwd, home, openFile, useContextMenu, sessionId, resolveFilePath, inspect, useDisclosure, t,
+  toolName, block, cwd, home, openFile, useContextMenu, sessionId, resolveFilePath, resolveFileHost, inspect, useDisclosure, t,
 }: FileMutationRowProps) {
   const { getTriggerProps } = useContextMenu()
   const model = toolRowModel(toolName, block, cwd, home)
@@ -40,11 +41,13 @@ export function FileMutationRow({
   const diff = diffCardModel(block)
   const kilobytes = contentKilobytes(block)
   const size = kilobytes === null ? null : t('tool.preparing.content', { kilobytes })
+  const fileTargetContextMenuProps = useCallback((target: string) =>
+    getTriggerProps(() => toolFileTarget(sessionId, target, resolveFilePath, resolveFileHost)),
+  [getTriggerProps, resolveFilePath, resolveFileHost, sessionId])
   return (
     <ToolRow
-      fileContextMenuProps={getTriggerProps(path === undefined ? undefined : () => ({
-        kind: 'file', value: { sessionId, path: resolveFilePath(path) },
-      }))}
+      fileContextMenuProps={getTriggerProps(path === undefined ? undefined
+        : () => toolFileTarget(sessionId, path, resolveFilePath, resolveFileHost))}
       useDisclosure={useDisclosure}
       t={t}
       variant={model.variant}
@@ -59,9 +62,7 @@ export function FileMutationRow({
       state={model.state}
       filePath={model.filePath}
       fileTargets={model.fileTargets}
-      fileTargetContextMenuProps={target => getTriggerProps(() => ({
-        kind: 'file', value: { sessionId, path: resolveFilePath(target) },
-      }))}
+      fileTargetContextMenuProps={fileTargetContextMenuProps}
       onOpenFile={openFile}
       inspect={inspect}
     />

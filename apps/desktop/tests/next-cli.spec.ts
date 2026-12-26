@@ -39,10 +39,12 @@ async function fixture(distribution: 'official' | 'next' = 'next') {
     for (const [original, replacement] of Object.entries(imports)) code = code.replaceAll(original, replacement)
     await writeFile(destination, code)
   }
-  await emit('../src/next-cli-entry.ts', join(bootstrap, 'next-cli-entry.js'))
+  const errors = { '@deepseek-ai/dsh-error': './error.js' }
+  await emit('../../../packages/util/error/src/index.ts', join(bootstrap, 'error.js'))
+  await emit('../src/next-cli-entry.ts', join(bootstrap, 'next-cli-entry.js'), errors)
   await emit('../src/next-distribution.ts', join(bootstrap, 'next-distribution.js'))
   await emit('../src/update-channel.ts', join(bootstrap, 'update-channel.js'))
-  await emit('../src/next-profile.ts', join(bootstrap, 'next-profile.js'), { '@deepseek-ai/dsh-home-paths': './home-paths.js' })
+  await emit('../src/next-profile.ts', join(bootstrap, 'next-profile.js'), { ...errors, '@deepseek-ai/dsh-home-paths': './home-paths.js' })
   await emit('../../../packages/util/home-paths/src/index.ts', join(bootstrap, 'home-paths.js'))
   await emit('../../desktop-host/src/cli.ts', join(host, 'cli.js'), { '@deepseek-ai/dsh/lib/bin.js': './payload.js' })
   await writeFile(join(host, 'office-engine.js'), 'export function installOfficeEngineResolution() {}\nexport function runtimeArchivePath(runtime) { return runtime.slice(0, -4) }\n')

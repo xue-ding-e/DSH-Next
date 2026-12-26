@@ -1,25 +1,12 @@
 /** Editor-facing ranges, reference projections, and the composer keyboard interface. */
+import type { ArbitrateKey, ArbitrateOutcome, ReferenceInsert } from '@deepseek-ai/dsh-client-input-trigger/client'
 import type { LexicalEditor } from 'lexical'
 import type { QuoteSummary } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InputState } from './input.ts'
 import type { InputSubmitMode } from './composer-submission.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
-/** Pick-time draft span guarded by the input revision. */
-export interface TokenSpan {
-  readonly start: number
-  readonly end: number
-  readonly draftRev: number
-}
-
-/** Structured reference inserted by an input-trigger source. */
-export interface ReferenceInsert {
-  readonly source: string
-  readonly ref: string
-  readonly label: string
-  readonly appearance?: 'session' | 'file' | 'folder'
-  readonly clipboardText: string
-}
+export type { ArbitrateKey, ArbitrateOutcome, ReferenceInsert, TokenSpan } from '@deepseek-ai/dsh-client-input-trigger/client'
 
 /** Custom drag payload used when a Session row is dropped into the composer. */
 export const SESSION_REFERENCE_DRAG_TYPE = 'application/x-dsh-session-reference'
@@ -68,12 +55,6 @@ export interface DraftSnapshot {
 
 /** Plain initial text or an existing document with explicit reference identities. */
 export type DraftInput = string | DraftSnapshot
-
-/** Keyboard keys intercepted by an open trigger menu. */
-export type ArbitrateKey = 'up' | 'down' | 'enter' | 'escape' | 'tab' | 'tabBack'
-
-/** Trigger-menu keyboard routing result. */
-export type ArbitrateOutcome = 'consumed' | 'pick-highlighted' | 'pass'
 
 /**
  * The InputBar-exclusive keyboard/DOM command face: synchronous

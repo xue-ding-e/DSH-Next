@@ -8,8 +8,16 @@
 import { ok, type RemoteTable, type StreamScript } from '@deepseek-ai/dsh-remote-mock'
 import type { RemoteFailure, RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type {
+  EnvironmentId,
+  EnvironmentResourcesCheckRequest,
+  EnvironmentResourcesCheckValue,
+  EnvironmentUpdateRequest,
+  EnvironmentValue,
+  EnvironmentView,
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
+  WorkspaceArchiveAllSessionsRequest,
+  WorkspaceArchiveAllSessionsValue,
   WorkspaceCreateRequest,
   WorkspaceCreateValue,
   WorkspaceDeleteRequest,
@@ -53,6 +61,7 @@ export function err<T>(error: RemoteFailure): RemoteResult<T> {
 export function workspace(id: string, overrides: Partial<WorkspaceView> = {}): WorkspaceView {
   return {
     workspaceId: id as WorkspaceId,
+    defaultEnvironmentId: `env-${id}` as EnvironmentId,
     path: `/work/${id}`,
     title: id,
     sessionIds: [],
@@ -63,14 +72,30 @@ export function workspace(id: string, overrides: Partial<WorkspaceView> = {}): W
 }
 
 /**
- * A baseline frame holding the named Workspaces and no archived or pinned Sessions.
+ * One saved environment whose id is the last segment of its only directory.
+ * @param id - environment id.
+ * @param overrides - fields replacing the derived ones.
+ * @returns the environment.
+ */
+export function environment(id: string, overrides: Partial<EnvironmentView> = {}): EnvironmentView {
+  return {
+    environmentId: id as EnvironmentId,
+    resources: [{ kind: 'dir', path: `/work/${id}` }],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  }
+}
+
+/**
+ * A baseline frame holding the named Workspaces and no saved environments or archived or pinned Sessions.
  * @param ids - Workspace ids in registry order.
  * @returns the frame.
  */
 export function baseline(...ids: readonly string[]): WorkspaceBaselineFrame {
   return {
     type: 'baseline',
-    value: { items: ids.map(id => workspace(id)), archivedSessionIds: [], pinnedSessionIds: [] },
+    value: { items: ids.map(id => workspace(id)), environments: [], archivedSessionIds: [], pinnedSessionIds: [] },
   }
 }
 
@@ -102,12 +127,17 @@ export const workspaceWorld: RemoteTable = {
     'workspace/setRoots': (request: WorkspaceRootsRequest): RemoteResult<WorkspaceValue> => ok({
       workspace: workspace(String(request.workspaceId), { additionalRoots: request.roots }),
     }),
+    'workspace/updateEnvironment': (request: EnvironmentUpdateRequest): RemoteResult<EnvironmentValue> => ok({
+      environment: environment(String(request.environmentId), { resources: request.resources }),
+    }),
+    'workspace/checkResources': (_request: EnvironmentResourcesCheckRequest): RemoteResult<EnvironmentResourcesCheckValue> => ok({ unavailable: [] }),
     'workspace/delete': (_request: WorkspaceDeleteRequest): RemoteResult<WorkspaceDeleteValue> => ok({ deleted: true }),
     'workspace/insertBefore': (request: WorkspaceInsertBeforeRequest): RemoteResult<WorkspaceOrderValue> => ok({ workspaceIds: [request.workspaceId] }),
     'workspace/insertSessionBefore': (request: WorkspaceInsertSessionBeforeRequest): RemoteResult<WorkspaceValue> => ok({
       workspace: workspace(String(request.workspaceId), { sessionIds: [request.sessionId] }),
     }),
     'workspace/archiveSession': (request: WorkspaceArchiveSessionRequest): RemoteResult<WorkspaceArchiveValue> => ok({ archivedSessionIds: [request.sessionId] }),
+    'workspace/archiveAllSessions': (_request: WorkspaceArchiveAllSessionsRequest): RemoteResult<WorkspaceArchiveAllSessionsValue> => ok({ archivedSessionIds: [], newlyArchivedSessionIds: [] }),
     'workspace/unarchiveSession': (_request: WorkspaceUnarchiveSessionRequest): RemoteResult<WorkspaceArchiveValue> => ok({ archivedSessionIds: [] }),
     'workspace/pinSession': (request: WorkspacePinSessionRequest): RemoteResult<WorkspacePinValue> => ok({ pinnedSessionIds: [request.sessionId] }),
     'workspace/unpinSession': (_request: WorkspaceUnpinSessionRequest): RemoteResult<WorkspacePinValue> => ok({ pinnedSessionIds: [] }),

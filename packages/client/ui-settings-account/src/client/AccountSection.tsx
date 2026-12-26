@@ -1,8 +1,8 @@
 /** Account settings renders safe Host state and explicit login actions. */
 import { Big } from 'big.js'
-import { useEffect, useRef, useState, type MouseEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Button, IconRightUpOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import type { AccountDetails, AccountView, SignInAttemptId } from '@deepseek-ai/dsh-deepseek-account/types'
+import type { AccountDetails, AccountView, SignInAttemptId, SignInAttemptView } from '@deepseek-ai/dsh-deepseek-account/types'
 import type { PropsRuntime, PropsLocale, InjectFace, HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { PlatformPage, PlatformPages } from './platform-pages.ts'
 import { formatBalance } from './formatBalance.ts'
@@ -80,8 +80,28 @@ export interface AccountSectionInjected {
 /** Composed account section props. */
 export type AccountSectionProps =
   PropsRuntime<'settings.section'> & PropsLocale<'settings.account'> & InjectFace<AccountSectionInjected>
+/** The running sign-in attempt's actions: the authorization link and its Cancel. */
+function AttemptActions({ attempt, busy, colorScheme, t, run, cancel }: {
+  readonly attempt: SignInAttemptView
+  readonly busy: boolean
+  readonly colorScheme: 'light' | 'dark'
+  readonly t: AccountSectionProps['t']
+  readonly run: (action: () => Promise<void>) => Promise<void>
+  readonly cancel: AccountSectionInjected['cancel']
+}) {
+  const cancelAttempt = useCallback((): void => { void run(() => cancel(attempt.id)) }, [attempt.id, cancel, run])
+  return <div className={css.actions}>
+    {attempt.authorizeUrl && <a className={css.linkButton} href={authorizeUrlWithTheme(attempt.authorizeUrl, colorScheme)}
+      target="_blank" rel="noreferrer">
+      {t('open')}
+    </a>}
+    <Button variant="outline" disabled={busy || attempt.phase === 'committing'} onClick={cancelAttempt}>{t('cancel')}</Button>
+  </div>
+}
 /** @param props - localized actions, account subscription, and the shared Platform page channel. @returns account settings UI. */
-export function AccountSection({ t, useAccount, useTheme, start, cancel, openPlatformPage, avatarFailed, refreshAccount }: AccountSectionProps) {
+export function AccountSection({
+  t, useAccount, useTheme, start, cancel, openPlatformPage, avatarFailed, refreshAccount,
+}: AccountSectionProps) {
   const { view: state, details, avatar, failed: streamFailed, refreshing = false } = useAccount(value => value)
   const colorScheme = useTheme(snapshot => snapshot.active.colorScheme)
   // The shared host owns the native view; this page holds only its own request,
@@ -108,18 +128,20 @@ export function AccountSection({ t, useAccount, useTheme, start, cancel, openPla
     releasePage.current?.()
     releasePage.current = open(page, () => { releasePage.current = undefined })
   }
-  const run = async (action: () => Promise<void>) => {
+  const run = useCallback(async (action: () => Promise<void>): Promise<void> => {
     setBusy(true)
     setFailed(false)
     try { await action() } catch { setFailed(true) } finally { setBusy(false) }
-  }
+  }, [])
   /**
    * @param event - click on a Platform destination link.
    * @returns nothing; on Desktop the embedded page replaces the pending navigation.
    */
-  const openUsage = (event: MouseEvent<HTMLAnchorElement>): void => {
+  const openUsage = useCallback((event: MouseEvent<HTMLAnchorElement>): void => {
     if (openPlatformPage !== undefined && signedIn) { event.preventDefault(); showPage(openPlatformPage, 'usage') }
-  }
+  }, [openPlatformPage, signedIn])
+  const refreshBalance = useCallback((): void => { void refreshAccount() }, [refreshAccount])
+  const openSignIn = useCallback((): void => { void run(start) }, [run, start])
   /**
    * The Platform entry the balance rows share with the Usage action: an embedded page on
    * Desktop, a new tab elsewhere. A wallet read that failed still reaches the same
@@ -147,7 +169,7 @@ export function AccountSection({ t, useAccount, useTheme, start, cancel, openPla
           </span>
         </div>
         <Button variant="primary" className={css.signInButton} disabled={busy || state === undefined}
-          onClick={() => { void run(start) }}>{t('signIn')}</Button>
+          onClick={openSignIn}>{t('signIn')}</Button>
       </div>
     </section>
   )
@@ -167,14 +189,7 @@ export function AccountSection({ t, useAccount, useTheme, start, cancel, openPla
           {t('accountInfo')}<IconRightUpOutlineRegular size={12} />
         </a>}
       </div>
-      {active && <div className={css.actions}>
-        {attempt.authorizeUrl && <a className={css.linkButton} href={authorizeUrlWithTheme(attempt.authorizeUrl, colorScheme)}
-          target="_blank" rel="noreferrer">
-          {t('open')}
-        </a>}
-        <Button variant="outline" disabled={busy || attempt.phase === 'committing'}
-          onClick={() => { void run(() => cancel(attempt.id)) }}>{t('cancel')}</Button>
-      </div>}
+      {active && <AttemptActions attempt={attempt} busy={busy} colorScheme={colorScheme} t={t} run={run} cancel={cancel} />}
       <div className={css.balanceCard}>
         <div className={css.row}>
           <span>{t('balance')}</span>
@@ -206,7 +221,7 @@ export function AccountSection({ t, useAccount, useTheme, start, cancel, openPla
           <span className={css.secondary}>{t('more')}</span>
           <div className={css.links}>
             {signedIn && <Button variant="outline" disabled={refreshing} aria-busy={refreshing}
-              onClick={() => { void refreshAccount() }}>{t(refreshing ? 'refreshingBalance' : 'refreshBalance')}</Button>}
+              onClick={refreshBalance}>{t(refreshing ? 'refreshingBalance' : 'refreshBalance')}</Button>}
             {platformLink(t('usage'), css.linkButton)}
             <a className={`${css.linkButton} ${css.primary}`} href={state?.links.topUpUrl} aria-disabled={state === undefined}
               target="_blank" rel="noreferrer"

@@ -2,9 +2,10 @@
   - menuitem "Pin session"
   - menuitem "Rename"
   - menuitem "Mark as unread"
+  - menuitem "Move to section"
   - menuitem "Fork session"
-  - separator
-  - menuitem "Copy Session ID"
   - menuitem "Open in"
   - separator
   - menuitem "Archive session"
+  - separator
+  - menuitem "Copy Session ID"

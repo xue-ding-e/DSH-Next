@@ -18,12 +18,12 @@ export interface ClipboardCopyState {
 export function useClipboardCopy(text: string): ClipboardCopyState {
   const [copied, setCopied] = useState(false)
   const copyPending = useRef(false)
-  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const copyTimer = useRef<number | null>(null)
   const copyEpoch = useRef(0)
   useEffect(() => () => {
     copyEpoch.current += 1
     copyPending.current = false
-    if (copyTimer.current !== null) clearTimeout(copyTimer.current)
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
   }, [])
   const onCopy = useCallback(() => {
     if (copied || copyPending.current) return

@@ -118,7 +118,7 @@ async function mockPlatform() {
       const released = Promise.withResolvers<undefined>()
       const release = (): void => { released.resolve(undefined); heldBalances.delete(release) }
       heldBalances.add(release)
-      nextBalance = { balance, failed, received: () => received.resolve(undefined), released: released.promise }
+      nextBalance = { balance, failed, received: () => { received.resolve(undefined) }, released: released.promise }
       return { received: received.promise, release }
     },
     close: () => {

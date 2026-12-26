@@ -1,7 +1,8 @@
 /** Ordered Chat rows, local echoes, and running status share the flow slot's parent. */
-import { memo, type ReactElement } from 'react'
+import { memo, useMemo, type ReactElement } from 'react'
 import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
+import type { ChatNode } from '../contract/chat-nodes.ts'
 import type { ChatFlowSlotProps } from '../contract/slots.ts'
 import { ChatNodeSeat } from './ChatNodeSeat.tsx'
 import { ChatGroupSeat } from './ChatGroupSeat.tsx'
@@ -30,6 +31,14 @@ export const ChatFlow = memo(function ChatFlow({
   cwd, openFile, inspectCall, inspectRequest, forkAt, editUserMessage, loadImage,
 }: ChatFlowSlotProps) {
   const nodeStore = useChat(snapshot => snapshot.nodes)
+  const order = useChat(snapshot => snapshot.order)
+  // The Host checks the last human prompt, including a later steering input.
+  const lastHumanKey = useMemo(() => order.findLast((key) => {
+    const node = nodeStore.get(key) as ChatNode | undefined
+    if (node?.kind !== 'user' && node?.kind !== 'steering') return false
+    const source = node.data.source
+    return typeof source === 'object' && source !== null && 'kind' in source && source.kind === 'user'
+  }), [nodeStore, order])
   const running = useSession(snapshot => snapshot.running)
   const disconnected = useConnectionState(state => state === 'disconnected' || state === 'connecting')
   const latestTurnAnchor = useChat(snapshot => snapshot.navigation.items().at(-1)?.anchorKey)
@@ -45,7 +54,7 @@ export const ChatFlow = memo(function ChatFlow({
   })
   const holding = !running && latestTurnOpen
   const seatProps = {
-    nodeStore, useChatNode, useChatNodeBottom, useChatNodeProcess, usePresentation,
+    nodeStore, lastHumanKey, useChatNode, useChatNodeBottom, useChatNodeProcess, usePresentation,
     useStore, actions, renderSlot, t, useGroupAction, deferCollapse,
     cwd, openFile, inspectCall, inspectRequest, forkAt, editUserMessage, loadImage,
   }

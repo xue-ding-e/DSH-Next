@@ -78,6 +78,26 @@ describe('custom endpoint model discovery', () => {
     await expect(ctx.llm.resolveModelInfo(provider, 'retired')).rejects.toMatchObject({ code: 'UNKNOWN_MODEL' })
   })
 
+  it('refreshes advertised levels and images while respecting explicit model overrides', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const published = { modalities: { input: ['text', 'image'] }, reasoning_levels: ['low', 'high'] }
+    const fetchModels = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(listing({ id: 'manual', ...published }, { id: 'auto', ...published }))
+      .mockResolvedValueOnce(listing({ id: 'manual', ...published }, { id: 'auto', reasoning_levels: ['medium'] }))
+    const { ctx } = await boot({
+      ...gateway, models: [{ id: 'manual', input: ['text'], reasoningEfforts: false }],
+    }, fetchModels)
+    const info = (id: string) => ctx.llm.resolveModelInfo(provider, id)
+    expect((await info('manual')).reasoning).toBeUndefined()
+    expect((await info('manual')).inputModalities).toEqual(['text'])
+    expect((await info('auto')).reasoning?.efforts.map(effort => effort.id)).toEqual(['low', 'high'])
+    expect((await info('auto')).inputModalities).toEqual(['text', 'image'])
+    await vi.advanceTimersByTimeAsync(refreshIntervalMs)
+    expect((await info('auto')).reasoning?.efforts.map(effort => effort.id)).toEqual(['medium'])
+    expect((await info('auto')).inputModalities).toEqual(['text'])
+    expect((await info('manual')).reasoning).toBeUndefined()
+  })
+
   it('publishes subsequent listings, retains the last success on error, and accepts an empty listing', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const fetchModels = vi.fn<typeof fetch>()
@@ -231,5 +251,10 @@ describe('custom endpoint model discovery', () => {
     await expect(ctx.llm.listModels(provider)).resolves.toHaveLength(1)
     await expect(config.replace({ providers: { openai: gateway } })).rejects.toThrow(/modelDiscovery requires a custom route/)
     expect(fetchModels).not.toHaveBeenCalled()
+  })
+
+  it.each([{ refreshIntervalMs: 0 }, { timeoutMs: 1.5 }])('reports invalid discovery timing as a configuration error (%j)', (modelDiscovery) => {
+    expect(() => resolveProfiles({ [provider]: { ...gateway, modelDiscovery } }))
+      .toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }))
   })
 })

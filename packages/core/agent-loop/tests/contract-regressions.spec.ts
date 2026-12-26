@@ -1,17 +1,30 @@
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import LlmRuntime, { type RequestMessage, createUserMessage, type ToolCallId, LlmError, MessageSource, type ProviderRequestId, StreamChunk  } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
-import SessionStore, { Session, SessionEvent, type SessionId, TurnEndReason, type UserMessage } from '@deepseek-ai/dsh-session'
+import {
+  buildForkSeed, SessionEvent, type SessionId, SessionLogOffset, TurnEndReason, type UserMessage,
+} from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { type PostToolDecision } from '@deepseek-ai/dsh-tools'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import { createTestAgent, createLiveSession, createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { MockAdapter, textResponse, toolCallResponse } from './mock-adapter.ts'
+
+/** A fresh Memory-backed provider owned by the calling test. */
+async function memoryFixtureContext(): Promise<Context> {
+  const fixtureCtx = new Context()
+  onTestFinished(() => fixtureCtx.fiber.dispose())
+  await fixtureCtx.plugin(MemorySessionDataService)
+  return fixtureCtx
+}
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -29,12 +42,13 @@ async function harness(adapter: MockAdapter) {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   ctx.llm.registerAdapter(['mock'], adapter)
   return ctx
 }
@@ -67,7 +81,7 @@ describe('assistant replay provider and model fields', () => {
     response[response.length - 1] = { type: 'finish', reason: { kind: 'stop' }, replayState }
     const adapter = new MockAdapter([response])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('replay-state'), { provider: 'mock', model: 'next-model' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('replay-state'), { provider: 'mock', model: 'next-model' })
 
     send(agent, 'go')
     await waitForIdle(ctx, agent)
@@ -89,7 +103,7 @@ describe('abort during tool execution ends the turn', () => {
       textResponse('after wake'),
     ])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-abort-injection'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-abort-injection'), { provider: 'mock', model: 'mock' })
     ctx.tools.register(defineContentToolFixture({
       name: 'aborter',
       description: '',
@@ -142,7 +156,7 @@ describe('abort during tool execution ends the turn', () => {
       { type: 'finish', reason: { kind: 'tool-calls' } },
     ] satisfies StreamChunk[]])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-later-abort-context'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-later-abort-context'), { provider: 'mock', model: 'mock' })
     ctx.tools.register(defineContentToolFixture({
       name: 'first',
       description: '',
@@ -191,7 +205,7 @@ describe('abort during tool execution ends the turn', () => {
   it('closes an empty admitted batch as a turn without a step', async () => {
     const adapter = new MockAdapter([textResponse('must not run')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-empty-batch'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-empty-batch'), { provider: 'mock', model: 'mock' })
     ctx.on('agent/pre-step', ({ agent: subject }, next) => {
       if (subject !== agent) return next()
       return Promise.resolve({ kind: 'enter', messages: [] })
@@ -213,8 +227,8 @@ describe('abort during tool execution ends the turn', () => {
     const started = Promise.withResolvers<undefined>()
     let agent!: Agent
     const fiber = await ctx.plugin(Object.assign(async (inner: Context) => {
-      agent = await inner.agentLoop.create(brandString<SessionId>('a-dispose-injection'), { provider: 'mock', model: 'mock' })
-    }, { inject: ['agentLoop'] }))
+      agent = await createTestAgent(inner, brandString<SessionId>('a-dispose-injection'), { provider: 'mock', model: 'mock' })
+    }, { inject: ['agents'] }))
     ctx.tools.register(defineContentToolFixture({
       name: 'waiter',
       description: '',
@@ -272,7 +286,7 @@ describe('abort during tool execution ends the turn', () => {
       textResponse('later turn'),
     ])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-historical-tool-pair'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-historical-tool-pair'), { provider: 'mock', model: 'mock' })
     ctx.tools.register(defineContentToolFixture({
       name: 'aborter',
       description: '',
@@ -326,7 +340,7 @@ describe('steering from late extension points is never stranded', () => {
       textResponse('continued because of steering'),
     ])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a1'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a1'), { provider: 'mock', model: 'mock' })
 
     let steeredOnce = false
     ctx.on('agent/turn-stopping', () => {
@@ -350,7 +364,7 @@ describe('plugin exceptions are contained', () => {
   it('a throwing agent/turn-stopping listener ends the turn with an error, loop survives', async () => {
     const adapter = new MockAdapter([textResponse('one'), textResponse('two')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a1'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a1'), { provider: 'mock', model: 'mock' })
 
     let threwOnce = false
     ctx.on('agent/turn-stopping', async () => {
@@ -382,8 +396,8 @@ describe('disposal leaves the two-state status contract balanced', () => {
 
     let agent!: Agent
     const fiber = await ctx.plugin(Object.assign(async (inner: Context) => {
-      agent = await inner.agentLoop.create(brandString<SessionId>('scoped'), { provider: 'mock', model: 'mock' })
-    }, { inject: ['agentLoop'] }))
+      agent = await createTestAgent(inner, brandString<SessionId>('scoped'), { provider: 'mock', model: 'mock' })
+    }, { inject: ['agents'] }))
 
     const statuses: string[] = []
     const reasons: TurnEndReason[] = []
@@ -413,8 +427,8 @@ describe('disposal leaves the two-state status contract balanced', () => {
 
     let agent!: Agent
     const fiber = await ctx.plugin(Object.assign(async (inner: Context) => {
-      agent = await inner.agentLoop.create(brandString<SessionId>('scoped'), { provider: 'mock', model: 'mock' })
-    }, { inject: ['agentLoop'] }))
+      agent = await createTestAgent(inner, brandString<SessionId>('scoped'), { provider: 'mock', model: 'mock' })
+    }, { inject: ['agents'] }))
 
     ctx.on('agent/status', ({ status }) => {
       if (status === 'idle') throw new Error('broken status listener')
@@ -444,7 +458,7 @@ describe('adapter registration, routing, and accepted-input ownership', () => {
   it('an agent without a model fails the step with a clear error (not NO_ADAPTER for "default")', async () => {
     const adapter = new MockAdapter([textResponse('never')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a1'), {}) // no model
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a1'), {}) // no model
 
     send(agent, 'go')
     await waitForIdle(ctx, agent)
@@ -460,7 +474,7 @@ describe('adapter registration, routing, and accepted-input ownership', () => {
   it('a recorded selection supplies the route before a model-less Agent starts a step', async () => {
     const adapter = new MockAdapter([textResponse('routed')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a1'), {})
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a1'), {})
 
     agent.model.select({ provider: 'mock', model: 'mock' })
 
@@ -473,7 +487,7 @@ describe('adapter registration, routing, and accepted-input ownership', () => {
   it('durable inbox splices carry exact messages and the claimed steer preserves its source', async () => {
     const adapter = new MockAdapter([toolCallResponse('c1', 'noop', {}), textResponse('done')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a1'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a1'), { provider: 'mock', model: 'mock' })
     ctx.tools.register(defineContentToolFixture({
       name: 'noop',
       description: '',
@@ -524,7 +538,7 @@ describe('adapter registration, routing, and accepted-input ownership', () => {
       createUserMessage({ content: [{ type: 'text', text: 'first steer' }], source: { kind: 'user' } }),
       createUserMessage({ content: [{ type: 'text', text: 'second steer' }], source: { kind: 'user' } }),
     ]
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('claim-order'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('claim-order'), { provider: 'mock', model: 'mock' })
     let execution = 0
     ctx.tools.register(defineContentToolFixture({
       name: 'steer_next',
@@ -568,7 +582,7 @@ describe('turn numbering continues across seeded sessions', () => {
   it('a forked agent continues turn numbers after the seed log', async () => {
     const first = new MockAdapter([textResponse('turn one')])
     const ctx = await harness(first)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a1'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a1'), { provider: 'mock', model: 'mock' })
     send(agent, 'first')
     await waitForIdle(ctx, agent)
 
@@ -577,17 +591,19 @@ describe('turn numbering continues across seeded sessions', () => {
     const ctx2 = new Context()
     await ctx2.plugin(LlmRuntime)
     await ctx2.plugin(SessionStore)
+    await ctx2.plugin(PersistedSessionDataService)
     await ctx2.plugin(SessionProjectionRegistry)
     await ctx2.plugin(SystemPrompt)
     await ctx2.plugin(ToolRuntime)
     await ctx2.plugin(NativeToolRegistry)
     await ctx2.plugin(AgentRegistry)
-    await ctx2.plugin(AgentLoop, { agents: [] })
+    await ctx2.plugin(AgentLoop, {})
     ctx2.llm.registerAdapter(['mock'], second)
 
-    const { agent: forked } = await ctx2.agents.create({
-      sessionId: brandString<SessionId>('forked'),
-      seed: agent.session.snapshotEvents(),
+    const data = await ctx2.sessionData.create(
+      brandString<SessionId>('forked'), undefined, { seed: agent.session.snapshotEvents() },
+    )
+    const { agent: forked } = await ctx2.agents.createFromData(data, {
       agentOptions: { provider: 'mock', model: 'mock' },
     })
 
@@ -608,7 +624,7 @@ describe('turn numbering continues across seeded sessions', () => {
     const ctx = await harness(adapter)
     // A source cut open mid-turn: turn 1 completed under a logged header, turn 2
     // claimed its prompt but never closed.
-    const source = ctx.sessions.create(brandString<SessionId>('mid-turn-source'))
+    const source = await createLiveSession(ctx, { id: brandString<SessionId>('mid-turn-source') })
     source.append('turn/start', { turn: 1 })
     source.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'first' }], source: { kind: 'user' },
@@ -622,15 +638,23 @@ describe('turn numbering continues across seeded sessions', () => {
     source.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'second' }], source: { kind: 'user' },
     }), { surfaceOp: 'append' })
-    const boundary = source.snapshotEvents().at(-1)!.seq
+    const events = source.snapshotEvents()
+    const boundary = events.at(-1)!.seq
 
-    const child = ctx.sessions.fork(source, boundary, brandString<SessionId>('mid-turn-child'))
+    const child = await createLiveSession(ctx, {
+      id: brandString<SessionId>('mid-turn-child'),
+      seed: buildForkSeed(events, boundary),
+      inheritedEventCount: SessionLogOffset(boundary + 1),
+      meta: { isSeeded: true },
+    })
     const closer = child.snapshotEvents().at(-1)
     expect(closer?.type === 'turn/end' && closer.data.reason).toEqual({ kind: 'forked' })
 
-    const { agent: forked } = await ctx.agents.create({
-      sessionId: brandString<SessionId>('mid-turn-agent'), seed: child.snapshotEvents(),
-      inheritedEventCount: child.inheritedEventCount, meta: { isSeeded: true },
+    const data = await ctx.sessionData.create(
+      brandString<SessionId>('mid-turn-agent'), { isSeeded: true },
+      { seed: child.snapshotEvents(), inheritedEventCount: child.inheritedEventCount },
+    )
+    const { agent: forked } = await ctx.agents.createFromData(data, {
       agentOptions: { provider: 'mock', model: 'mock' },
     })
     const turns: number[] = []
@@ -700,7 +724,7 @@ describe('forked tool history reaches the next model request', () => {
           },
         }))
       }
-      const parent = await ctx.agentLoop.create(brandString<SessionId>('paired-parent'), { provider: 'mock', model: 'mock' })
+      const parent = await createTestAgent(ctx, brandString<SessionId>('paired-parent'), { provider: 'mock', model: 'mock' })
       send(parent, 'run both tools')
       await waitForIdle(ctx, parent)
       const source = parent.session.snapshotEvents()
@@ -709,7 +733,12 @@ describe('forked tool history reaches the next model request', () => {
       expect(source.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
       expectPairedTools(adapter.requests[1]!.messages)
 
-      const child = ctx.sessions.fork(parent.session, boundary.seq, brandString<SessionId>('paired-child'))
+      const child = await createLiveSession(ctx, {
+        id: brandString<SessionId>('paired-child'),
+        seed: buildForkSeed(source, boundary.seq),
+        inheritedEventCount: SessionLogOffset(boundary.seq + 1),
+        meta: { isSeeded: true },
+      })
       expect(child.snapshotEvents().slice(0, boundary.seq + 1)).toEqual(source.slice(0, boundary.seq + 1))
       const closers = child.snapshotEvents().slice(boundary.seq + 1, child.firstLiveSeq)
       const results = closers.filter(event => event.type === 'tool/result')
@@ -723,9 +752,11 @@ describe('forked tool history reaches the next model request', () => {
       }
       const inheritedResults = source.slice(0, boundary.seq + 1).filter(event => event.type === 'tool/result')
       const expectedResults = [...inheritedResults, ...results].map(event => event.data.message)
-      const { agent: forked } = await ctx.agents.create({
-        sessionId: brandString<SessionId>('paired-child-agent'), seed: child.snapshotEvents(),
-        inheritedEventCount: child.inheritedEventCount, meta: { isSeeded: true },
+      const data = await ctx.sessionData.create(
+        brandString<SessionId>('paired-child-agent'), { isSeeded: true },
+        { seed: child.snapshotEvents(), inheritedEventCount: child.inheritedEventCount },
+      )
+      const { agent: forked } = await ctx.agents.createFromData(data, {
         agentOptions: { provider: 'mock', model: 'mock' },
       })
       send(forked, 'continue this branch')
@@ -750,8 +781,8 @@ describe('forked tool history reaches the next model request', () => {
 })
 
 describe('discriminated SessionEvent narrows without casts', () => {
-  it('narrows event.data from event.type', () => {
-    const session = Session.create(brandString<SessionId>('s'))
+  it('narrows event.data from event.type', async () => {
+    const session = await createUnpublishedSession(await memoryFixtureContext(), { id: brandString<SessionId>('s') })
     const appended: SessionEvent = session.append('tool/call', {
       turn: 1, step: 1, callId: brandString<ToolCallId>('c1'), name: 'echo', arguments: '{}',
     })
@@ -782,7 +813,7 @@ describe('a finish-error stream chunk ends the turn as error, not completed', ()
     ]
     const adapter = new MockAdapter([errorStream])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-finish-error'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-finish-error'), { provider: 'mock', model: 'mock' })
 
     const reasons: TurnEndReason[] = []
     const errors: unknown[] = []
@@ -813,7 +844,7 @@ describe('a finish-error stream chunk ends the turn as error, not completed', ()
     ]
     const adapter = new MockAdapter([abortedStream])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-finish-aborted'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-finish-aborted'), { provider: 'mock', model: 'mock' })
 
     const reasons: TurnEndReason[] = []
     ctx.on('session/event', (_s, event) => { if (event.type === 'turn/end') reasons.push(event.data.reason) })
@@ -831,7 +862,7 @@ describe('a finish-error stream chunk ends the turn as error, not completed', ()
     ]
     const adapter = new MockAdapter([errorStream])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-finish-error-nocode'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-finish-error-nocode'), { provider: 'mock', model: 'mock' })
 
     const reasons: TurnEndReason[] = []
     ctx.on('session/event', (_s, event) => { if (event.type === 'turn/end') reasons.push(event.data.reason) })
@@ -847,7 +878,7 @@ describe('step boundary publication order', () => {
   it('the step/start event is in session.snapshotEvents() when its session/event listener fires', async () => {
     const adapter = new MockAdapter([textResponse('done')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-step-order'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-step-order'), { provider: 'mock', model: 'mock' })
 
     const observed: { turn: number; step: number; lastEventType: string | undefined; sawStepStart: boolean }[] = []
     ctx.on('session/event', (subject, event) => {
@@ -887,7 +918,7 @@ describe('turn and step boundary recovery', () => {
   it('a throwing step/start observer cannot change a successful turn', async () => {
     const adapter = new MockAdapter([textResponse('request completed')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-stepstart'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-stepstart'), { provider: 'mock', model: 'mock' })
 
     // Session owns post-commit containment. The loop sees a successful append,
     // runs the request, and balances the ordinary step and turn boundaries.
@@ -917,7 +948,7 @@ describe('turn and step boundary recovery', () => {
   it('a pre-commit turn/start rejection leaves no durable turn state', async () => {
     const adapter = new MockAdapter([])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-turnstart-veto'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-turnstart-veto'), { provider: 'mock', model: 'mock' })
     let rejected = false
     ctx.on('internal/dispatch', (_mode, name, args) => {
       if (name !== 'session/event') return
@@ -938,14 +969,17 @@ describe('turn and step boundary recovery', () => {
     expect(agent.session.snapshotEvents().some(event => event.type === 'turn/start'
       || event.type === 'user/message')).toBe(false)
     expect(agent.inbox.nextTurn).toHaveLength(1)
-    expect(errors.map(error => error.message)).toEqual(['reject turn-start before commit'])
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toBeInstanceOf(AggregateError)
+    expect((errors[0] as AggregateError).errors.map(error => (error as Error).message))
+      .toEqual(['reject turn-start before commit'])
     expect(adapter.requests).toHaveLength(0)
   })
 
   it('a pre-commit step/start validation failure does not invent a step boundary', async () => {
     const adapter = new MockAdapter([textResponse('never reached')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-stepstart-veto'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-stepstart-veto'), { provider: 'mock', model: 'mock' })
     let rejected = false
     ctx.on('internal/dispatch', (_mode, name, args) => {
       if (name !== 'session/event') return
@@ -967,14 +1001,22 @@ describe('turn and step boundary recovery', () => {
       errors: 1,
     })
     expect(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')).toMatchObject({
-      data: { reason: { kind: 'error', error: { message: 'reject step-start before commit', code: 'UNKNOWN' } } },
+      data: {
+        reason: {
+          kind: 'error',
+          error: {
+            message: 'one or more listeners of event "internal/dispatch" failed [reject step-start before commit]',
+            code: 'UNKNOWN',
+          },
+        },
+      },
     })
   })
 
   it('a step/end validation failure ends the turn with that error', async () => {
     const adapter = new MockAdapter([textResponse('completed before close validation')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-stepend-veto'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-stepend-veto'), { provider: 'mock', model: 'mock' })
     let rejected = false
     ctx.on('internal/dispatch', (_mode, name, args) => {
       if (name !== 'session/event') return
@@ -993,9 +1035,10 @@ describe('turn and step boundary recovery', () => {
     await waitForIdle(ctx, agent)
 
     expect(adapter.requests).toHaveLength(1)
-    expect(errors.map(error => error.message)).toEqual([
-      'reject first step-end',
-    ])
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toBeInstanceOf(AggregateError)
+    expect((errors[0] as AggregateError).errors.map(error => (error as Error).message))
+      .toEqual(['reject first step-end'])
     // The rejected step/end is not retried, so step 1 stays open in the
     // durable log while the turn closes with the rejection.
     expect(boundaryCounts(agent)).toMatchObject({
@@ -1006,7 +1049,15 @@ describe('turn and step boundary recovery', () => {
       errors: 1,
     })
     expect(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')).toMatchObject({
-      data: { reason: { kind: 'error', error: { message: 'reject first step-end', code: 'UNKNOWN' } } },
+      data: {
+        reason: {
+          kind: 'error',
+          error: {
+            message: 'one or more listeners of event "internal/dispatch" failed [reject first step-end]',
+            code: 'UNKNOWN',
+          },
+        },
+      },
     })
   })
 
@@ -1015,7 +1066,7 @@ describe('turn and step boundary recovery', () => {
     const errorStream: StreamChunk[] = [{ type: 'finish', reason: { kind: 'error', failure: { message: 'provider 500', code: 'SERVER' } } }]
     const adapter = new MockAdapter([errorStream, textResponse('turn 2 ok')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-errorlistener'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-errorlistener'), { provider: 'mock', model: 'mock' })
 
     let threw = false
     ctx.on('agent/error', () => { if (!threw) { threw = true; throw new Error('boom error-listener') } })
@@ -1051,8 +1102,8 @@ describe('turn and step boundary recovery', () => {
     const ctx = await harness(adapter)
     let agent!: Agent
     const fiber = await ctx.plugin(Object.assign(async (inner: Context) => {
-      agent = await inner.agentLoop.create(brandString<SessionId>('a-dispose'), { provider: 'mock', model: 'mock' })
-    }, { inject: ['agentLoop'] }))
+      agent = await createTestAgent(inner, brandString<SessionId>('a-dispose'), { provider: 'mock', model: 'mock' })
+    }, { inject: ['agents'] }))
 
     const reasons: TurnEndReason[] = []
     ctx.on('session/event', (_s, event) => { if (event.type === 'turn/end') reasons.push(event.data.reason) })
@@ -1077,8 +1128,8 @@ describe('turn and step boundary recovery', () => {
     const ctx = await harness(adapter)
     let agent!: Agent
     const fiber = await ctx.plugin(Object.assign(async (inner: Context) => {
-      agent = await inner.agentLoop.create(brandString<SessionId>('a-prestep-dispose-throw'), { provider: 'mock', model: 'mock' })
-    }, { inject: ['agentLoop'] }))
+      agent = await createTestAgent(inner, brandString<SessionId>('a-prestep-dispose-throw'), { provider: 'mock', model: 'mock' })
+    }, { inject: ['agents'] }))
 
     let threw = false
     ctx.on('agent/pre-step', (_payload, next) => {
@@ -1107,7 +1158,7 @@ describe('turn and step boundary recovery', () => {
   it('a throwing turn/start observer cannot starve the loop or later turns', async () => {
     const adapter = new MockAdapter([textResponse('turn 1'), textResponse('turn 2')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-preturn'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-preturn'), { provider: 'mock', model: 'mock' })
 
     let threw = false
     ctx.on('session/event', (_session, event) => {
@@ -1140,7 +1191,7 @@ describe('turn and step boundary recovery', () => {
   it('a throwing step/end observer cannot rewrite the turn outcome', async () => {
     const adapter = new MockAdapter([textResponse('all good'), textResponse('turn 2 ok')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-stepend-throw'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-stepend-throw'), { provider: 'mock', model: 'mock' })
 
     let threw = false
     ctx.on('session/event', (_s, event) => {
@@ -1181,7 +1232,7 @@ describe('turn and step boundary recovery', () => {
     const errorStream: StreamChunk[] = [{ type: 'finish', reason: { kind: 'error', failure: { message: 'provider 500', code: 'SERVER' } } }]
     const adapter = new MockAdapter([errorStream, textResponse('turn 2 ok')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-stependthrow'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-stependthrow'), { provider: 'mock', model: 'mock' })
 
     let threw = false
     ctx.on('session/event', (_s, event) => {
@@ -1215,7 +1266,7 @@ describe('turn and step boundary recovery', () => {
     // boundary stays authoritative and the loop continues normally.
     const adapter = new MockAdapter([textResponse('turn 1'), textResponse('turn 2')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-turnendappend'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-turnendappend'), { provider: 'mock', model: 'mock' })
 
     let threw = false
     ctx.on('session/event', (_s, event) => {
@@ -1261,7 +1312,7 @@ describe('tool result call identity', () => {
       return Promise.resolve({ kind: 'accept', content: [{ type: 'text', text: 'ok' }] })
     }, { prepend: true })
 
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('a-callid'), { provider: 'mock', model: 'mock' })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('a-callid'), { provider: 'mock', model: 'mock' })
     send(agent, 'use tool')
     await waitForIdle(ctx, agent)
 
@@ -1294,12 +1345,13 @@ describe('disposal and cancellation during pre-step assembly', () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(AgentRegistry)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     ctx.llm.registerAdapter(['mock'], adapter)
 
     // Parent-owned listener survives agent-fiber disposal.
@@ -1310,8 +1362,8 @@ describe('disposal and cancellation during pre-step assembly', () => {
 
     let agent!: Agent
     const fiber = await ctx.plugin(Object.assign(async (inner: Context) => {
-      agent = await inner.agentLoop.create(brandString<SessionId>('a-dispose-assemble'), { provider: 'mock', model: 'mock' })
-    }, { inject: ['agentLoop'] }))
+      agent = await createTestAgent(inner, brandString<SessionId>('a-dispose-assemble'), { provider: 'mock', model: 'mock' })
+    }, { inject: ['agents'] }))
 
     const reasons: TurnEndReason[] = []
     ctx.on('session/event', (_s, event) => { if (event.type === 'turn/end') reasons.push(event.data.reason) })
@@ -1345,12 +1397,13 @@ describe('disposal and cancellation during pre-step assembly', () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(AgentRegistry)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     ctx.llm.registerAdapter(['mock'], adapter)
 
     const unlisten = ctx.on('system-prompt/assemble', async function (_assembly, _context, next) {
@@ -1360,8 +1413,8 @@ describe('disposal and cancellation during pre-step assembly', () => {
 
     let agent!: Agent
     const fiber = await ctx.plugin(Object.assign(async (inner: Context) => {
-      agent = await inner.agentLoop.create(brandString<SessionId>('a-cancel-assemble'), { provider: 'mock', model: 'mock' })
-    }, { inject: ['agentLoop'] }))
+      agent = await createTestAgent(inner, brandString<SessionId>('a-cancel-assemble'), { provider: 'mock', model: 'mock' })
+    }, { inject: ['agents'] }))
 
     const reasons: TurnEndReason[] = []
     ctx.on('session/event', (_s, event) => { if (event.type === 'turn/end') reasons.push(event.data.reason) })
@@ -1396,12 +1449,13 @@ describe('disposal and cancellation during pre-step assembly', () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(AgentRegistry)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     ctx.llm.registerAdapter(['mock'], adapter)
 
     ctx.on('agent/pre-step', async (_payload, next) => {
@@ -1411,8 +1465,8 @@ describe('disposal and cancellation during pre-step assembly', () => {
 
     let agent!: Agent
     const fiber = await ctx.plugin(Object.assign(async (inner: Context) => {
-      agent = await inner.agentLoop.create(brandString<SessionId>('a-dispose-prestep'), { provider: 'mock', model: 'mock' })
-    }, { inject: ['agentLoop'] }))
+      agent = await createTestAgent(inner, brandString<SessionId>('a-dispose-prestep'), { provider: 'mock', model: 'mock' })
+    }, { inject: ['agents'] }))
 
     const reasons: TurnEndReason[] = []
     ctx.on('session/event', (_s, event) => { if (event.type === 'turn/end') reasons.push(event.data.reason) })
@@ -1443,12 +1497,13 @@ describe('disposal and cancellation during pre-step assembly', () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(AgentRegistry)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     ctx.llm.registerAdapter(['mock'], adapter)
 
     ctx.on('agent/pre-step', async (_payload, next) => {
@@ -1458,8 +1513,8 @@ describe('disposal and cancellation during pre-step assembly', () => {
 
     let agent!: Agent
     const fiber = await ctx.plugin(Object.assign(async (inner: Context) => {
-      agent = await inner.agentLoop.create(brandString<SessionId>('a-cancel-prestep'), { provider: 'mock', model: 'mock' })
-    }, { inject: ['agentLoop'] }))
+      agent = await createTestAgent(inner, brandString<SessionId>('a-cancel-prestep'), { provider: 'mock', model: 'mock' })
+    }, { inject: ['agents'] }))
 
     const reasons: TurnEndReason[] = []
     ctx.on('session/event', (_s, event) => { if (event.type === 'turn/end') reasons.push(event.data.reason) })
@@ -1492,12 +1547,13 @@ describe('disposal and cancellation during pre-step assembly', () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(AgentRegistry)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     ctx.llm.registerAdapter(['mock'], adapter)
 
     ctx.on('system-prompt/assemble', async function (_assembly, _context, next) {
@@ -1507,8 +1563,8 @@ describe('disposal and cancellation during pre-step assembly', () => {
 
     let agent!: Agent
     const fiber = await ctx.plugin(Object.assign(async (inner: Context) => {
-      agent = await inner.agentLoop.create(brandString<SessionId>('a-dispose-no-leak'), { provider: 'mock', model: 'mock' })
-    }, { inject: ['agentLoop'] }))
+      agent = await createTestAgent(inner, brandString<SessionId>('a-dispose-no-leak'), { provider: 'mock', model: 'mock' })
+    }, { inject: ['agents'] }))
 
     send(agent, 'go')
     await new Promise(r => setTimeout(r, 50))

@@ -141,11 +141,12 @@ jobs:
         if: steps.release.outputs.build == 'true'
         run: >-
           pnpm exec vitest run
+          packages/boot/app-boot/tests/profile.spec.ts
           packages/boot/app-boot/tests/profile-resolution.spec.ts
           packages/boot/plugin-manager/tests/manager.spec.ts
           packages/boot/plugin-manager/tests/operations.spec.ts
           packages/boot/plugin-manager/tests/operations-process.spec.ts
-          -t 'profile Loader|bundled Computer Use|bundled dependency|named local archive batch'
+          -t 'profile Loader|installation bundle without|migrates Computer use|CUA migration|unselected CUA|bundled dependency|named local archive batch'
 
       - name: Verify release asset
         if: steps.release.outputs.build == 'true'

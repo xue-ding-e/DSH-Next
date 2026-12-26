@@ -42,7 +42,7 @@ export function nextDesktopDistribution(manifest: unknown): NextDesktopDistribut
     || !('dshDesktopAppId' in manifest) || manifest.dshDesktopAppId !== NEXT_DESKTOP_IDENTITY.appId
     || ('dshMandatoryUpdatePolicy' in manifest && manifest.dshMandatoryUpdatePolicy !== undefined)
     || !('dshDesktopUpdateChannel' in manifest)) {
-    throw new Error('Next desktop: packaged distribution identity is invalid')
+    throw /* plain-error: The standalone builder validates the package identity before workspace libraries exist. */ new Error('Next desktop: packaged distribution identity is invalid')
   }
   return { updateMode: 'auto', channel: nextDesktopUpdateChannel(
     'version' in manifest ? manifest.version : undefined, manifest.dshDesktopUpdateChannel) }

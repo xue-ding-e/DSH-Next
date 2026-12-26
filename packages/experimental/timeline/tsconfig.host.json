@@ -31,7 +31,13 @@
       "path": "../../fs/fs"
     },
     {
+      "path": "../../host/webserver/tsconfig.host.json"
+    },
+    {
       "path": "../../util/error"
+    },
+    {
+      "path": "../../llm/auxiliary-model"
     },
     {
       "path": "../../llm/llm"
@@ -41,6 +47,9 @@
     },
     {
       "path": "../../core/session"
+    },
+    {
+      "path": "../../core/session-store"
     },
     {
       "path": "../../session/session-projection"

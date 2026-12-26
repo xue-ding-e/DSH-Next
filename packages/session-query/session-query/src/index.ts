@@ -10,10 +10,10 @@ import {
   type Session,
   SessionSeq,
   snapshotSessionEvent,
-  validateSessionLog,
   type SessionId,
   type SessionSeq as SessionSeqType,
 } from '@deepseek-ai/dsh-session'
+import { validateSessionLog } from '@deepseek-ai/dsh-session-store'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { foldSessionTitle } from '@deepseek-ai/dsh-session-title'
 import type { SessionTitleSnapshot } from '@deepseek-ai/dsh-session-title'
@@ -217,7 +217,7 @@ export abstract class SessionQueryEngine extends Service {
   }
 
   /**
-   * Filter the complete logical corpus with provider-independent predicates.
+   * Filter the logical corpus, reading only the specified session headers when an ID filter is present.
    * @param filters - ANDed session metadata and availability clauses.
    * @param signal - optional cancellation for persistence listing.
    * @returns matching cloned records in deterministic newest-first order.
@@ -308,7 +308,9 @@ export abstract class SessionQueryEngine extends Service {
     filters: readonly SessionResultFilter[],
     signal?: AbortSignal,
   ): Promise<SessionRecord[]> {
-    return filterSessionResults(await this._corpus.listSessions(signal), filters)
+    const ids = filters.find(filter => filter.kind === 'id')?.values
+    const records = await this._corpus.listSessions(signal, ids === undefined ? undefined : new Set(ids))
+    return filterSessionResults(records, filters)
   }
 
   private async _filterEvents(

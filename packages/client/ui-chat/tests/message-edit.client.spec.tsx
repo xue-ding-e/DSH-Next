@@ -47,13 +47,19 @@ function fixture(operation: UserMessageEdit, message = MESSAGE, available = true
   const props = {
     node: { key: 'user:edited-user', kind: 'user' as const, id: message.messageId ?? 'synthetic', target: 'chat' as const,
       anchorSeq: message.seq, location: { kind: 'session' as const }, visibility: 'visible' as const, data: message },
-    renderFactorySlot, renderSlotChain, loadImage: unusedImageLoader, editUserMessage: available ? begin : undefined, t,
+    renderFactorySlot, renderSlotChain, renderSlot: () => null, loadImage: unusedImageLoader,
+    editUserMessage: available ? begin : undefined, t,
     useTurnData: () => undefined,
     useDisclosure: () => ({ expanded: false, setExpanded: () => {}, toggle: () => {} }),
     useGroupAction: () => { throw new Error('unused group action') },
     openFile: vi.fn(), inspectCall: undefined, forkAt: vi.fn(),
   }
-  return { ...render(createElement(UserMessageNodeView, props as never)), begin, renderSlotChain: renderSlotChainCalls }
+  const row = (data: UserMessageNode) => createElement(UserMessageNodeView, {
+    ...props, node: { ...props.node, data },
+  } as never)
+  const view = render(row(message))
+  const update = (data: UserMessageNode): void => { view.rerender(row(data)) }
+  return { ...view, begin, renderSlotChain: renderSlotChainCalls, update }
 }
 
 describe('editing a recorded user message', () => {
@@ -73,6 +79,21 @@ describe('editing a recorded user message', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(view.getByTestId('source-origin')).toBe(origin)
     expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('edits the refreshed message and saves the latest draft with Enter', async () => {
+    const submit = vi.fn<UserMessageEdit['submit']>().mockResolvedValue({ kind: 'sent' })
+    const view = fixture({ submit })
+    const refreshed: UserMessageNode = { ...MESSAGE, content: [{ type: 'text', text: 'Refreshed prompt' }] }
+    view.update(refreshed)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit and resend' }))
+    expect(view.begin).toHaveBeenCalledExactlyOnceWith(refreshed)
+    const editor = screen.getByRole<HTMLTextAreaElement>('textbox')
+    expect(editor.value).toBe('Refreshed prompt')
+    fireEvent.change(editor, { target: { value: 'Latest revision' } })
+    fireEvent.keyDown(editor, { key: 'Enter' })
+    await waitFor(() => { expect(screen.queryByRole('textbox')).toBeNull() })
+    expect(submit).toHaveBeenCalledExactlyOnceWith('Latest revision', expect.any(AbortSignal))
   })
 
   it('opens below the original without sending, and Cancel discards only the edit', () => {

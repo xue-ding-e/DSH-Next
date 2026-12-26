@@ -57,10 +57,10 @@ function validateAdmissions(splice: InboxSplice): void {
   const unmatched = new Set(splice.inserted.map(message => message.id))
   for (const entry of splice.admissions) {
     if (!unmatched.delete(entry.messageId)) {
-      throw new Error(`invalid inbox admission for message "${entry.messageId}"`)
+      throw /* plain-error: The splice validator wraps this violated message identity invariant with its event seq. */ new Error(`invalid inbox admission for message "${entry.messageId}"`)
     }
     if (entry.surfaceIntent === undefined && (entry.followingMessages?.length ?? 0) === 0) {
-      throw new Error(`inbox admission for message "${entry.messageId}" carries no metadata`)
+      throw /* plain-error: The splice validator wraps empty admission metadata with its event seq. */ new Error(`inbox admission for message "${entry.messageId}" carries no metadata`)
     }
   }
 }
@@ -103,7 +103,7 @@ function foldInboxSplice(state: InboxProjectionState, event: SessionEvent<'agent
     // A removal without an outcome records a claim.
     if (outcome !== 'canceled') {
       const byId = new Map(state.admissions.map(admission => [admission.messageId, admission]))
-      const entries = removed.map(message => {
+      const entries = removed.map((message) => {
         const admission = byId.get(message.id)
         return admission === undefined ? { message } : { message, admission }
       })

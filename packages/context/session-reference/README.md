@@ -30,7 +30,7 @@ Enable this service when hosts should let a user mention another session and giv
 <a id="mention-syntax"></a>
 ### Mention syntax
 
-A canonical mention is `@[label](dsh-session:<base64url-encoded-id>)` in Markdown, or the bare `dsh-session:` URI; every JavaScript string session id round-trips exactly. The service rewrites mentions into readable `@label` text in the message and returns the structured references. Explicit Markdown mentions reject malformed URIs; empty or punctuation-only scheme mentions stay ordinary discussion text.
+A canonical mention is `@[label](dsh-session:<base64url-encoded-id>)` in Markdown, or the bare `dsh-session:` URI; every JavaScript string session id round-trips exactly. The service rewrites mentions into readable `@label` text in the message and returns the structured references. Explicit Markdown mentions reject malformed URIs; empty or punctuation-only scheme mentions stay ordinary discussion text. Browser code that already knows a Session id formats the same mention through the `@deepseek-ai/dsh-session-reference/grammar` entry, which carries no Host runtime.
 
 The pure `@deepseek-ai/dsh-session-reference/uri` subpath exposes `encodeSessionReferenceUri`, `decodeSessionReferenceUri`, `formatSessionReferenceMention`, and `parseSessionReferenceText` in browsers and Node. It uses standard UTF-8 and base64 APIs without loading the Host plugin. Hosts and browser drag sources share the same canonical JSON-string encoding; a receiver can regenerate a mention from its session id and label to reject mismatched payloads.
 
@@ -40,7 +40,7 @@ A message that cites other sessions is followed immediately by a `## Referenced 
 
 For a truncated reference, an optional spill backend saves the full captured text projection under the target session. A separate omission notice outside the bounded preview JSON gives exact `omittedMessages` and `omittedBytes`, then the saved locator and `retrievalHint`, or an unavailable outcome distinguishing missing storage from a failed save. The notice is part of the same durable context message. Full transcripts carry the same untrusted-background warning and capture metadata, including `capturedFormatVersion`. Each message uses JSON string fragments of at most 64 Unicode code points per line; decode and concatenate its fragments to recover exact text, including original newlines. This fixed storage format keeps even long single-line text readable through paged file reads.
 
-For a remote caller, the Host checks the destination’s prompt grant and each source’s history grant. It rechecks them after asynchronous reads and before supplying context. A truncated reference from a non-owner includes a bounded preview and an omission notice. Only local and owner requests may save the full snapshot.
+For a remote caller, the Host checks the destination’s `session/prompt` grant and each source’s `session/events` grant. It rechecks them after asynchronous reads and before supplying context. A truncated reference from a non-owner includes a bounded preview and an omission notice. Only local and owner requests may save the full snapshot.
 
 ### Finding sessions to reference
 
@@ -83,7 +83,8 @@ The budget uses the provider and model passed in `agent/pre-step.modelSelection`
 |---|---|
 | [`src/index.ts`](src/index.ts) | `SessionReferenceResolver`: pre-step listener, candidate discovery, preparation |
 | [`src/config.ts`](src/config.ts) | `Config` schema, `SessionReferenceError` taxonomy |
-| [`src/uri.ts`](src/uri.ts) | `dsh-session:` URI codec, mention formatting and parsing |
+| [`src/grammar.ts`](src/grammar.ts) | Browser-safe `dsh-session:` URI encoding and mention formatting |
+| [`src/uri.ts`](src/uri.ts) | `dsh-session:` URI decoding and mention parsing |
 | [`src/projection.ts`](src/projection.ts) | Current-surface projection and byte-budget retention |
 | [`src/serialization.ts`](src/serialization.ts) | Tag-safe JSON escaping for snapshot payloads |
 | [`src/spill.ts`](src/spill.ts) | Full transcript serialization and model-visible omission notices |

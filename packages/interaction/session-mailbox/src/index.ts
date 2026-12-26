@@ -1,4 +1,5 @@
 /** Queue-only, single-Host mailbox candidate; no Agent activation or model input. */
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { brandString, type Branded } from '@deepseek-ai/dsh-brand'
@@ -62,9 +63,9 @@ const spec = defineDomain({
   tables: { messages: domainTable<MailboxId, MailboxRecord>(recordSchema) },
 })
 /** Typed refusal without exposing target existence or content. */
-export class MailboxError extends Error {
-  constructor(readonly code: 'denied' | 'conflict' | 'limit' | 'closed' | 'not-queued' | 'invalid' | 'unknown-state', options?: ErrorOptions) {
-    super(`session mailbox: ${code}`, options)
+export class MailboxError extends HarnessError {
+  constructor(override readonly code: 'denied' | 'conflict' | 'limit' | 'closed' | 'not-queued' | 'invalid' | 'unknown-state', options?: ErrorOptions) {
+    super(`session mailbox: ${code}`, code, options)
     this.name = 'MailboxError'
   }
 }

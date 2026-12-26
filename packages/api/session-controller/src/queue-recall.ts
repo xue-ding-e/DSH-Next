@@ -107,7 +107,7 @@ export class QueueRecallController {
       attachments: attachments.map((attachment, index) => {
         if (child && attachment.type === 'image') return { type: 'image', image: attachment.attachment }
         const receiptId = staged.receiptIds[index]
-        if (receiptId === undefined) throw new Error('missing recalled attachment receipt')
+        if (receiptId === undefined) throw new RemoteError('gateway/internal', 'missing recalled attachment receipt', {})
         return attachment.type === 'image'
           ? { type: 'image', receiptId, image: attachment.attachment }
           : { type: 'file', receiptId, file: attachment.attachment }

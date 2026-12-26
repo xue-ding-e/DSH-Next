@@ -3,7 +3,7 @@ import { Context } from '@deepseek-ai/cordis'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import { expect, it, onTestFinished } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, createLiveSession, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { SessionId, SessionEvent } from '@deepseek-ai/dsh-session'
@@ -26,8 +26,8 @@ async function setup(value: JsonValue = { answer: 42 }, config: Partial<Config> 
   })))
   await mountAgentLoopTestHarness(ctx)
   let agent!: Agent
-  const owner = ctx.plugin({ inject: ['agentLoop'], async apply(inner: Context) {
-    agent = await inner.agentLoop.create(brandString<SessionId>('live-values'))
+  const owner = ctx.plugin({ inject: ['agents'], async apply(inner: Context) {
+    agent = await createTestAgent(inner, brandString<SessionId>('live-values'))
   } })
   await owner
   const events: SessionEvent[] = []
@@ -83,7 +83,7 @@ it('retains the latest 1000 results and invalidates an inspector when its result
 it('keeps one result per Session with a limit of one, independently of other Sessions', async () => {
   const { ctx, execute, watch } = await setup(null, { maxResultsPerSession: 1 })
   const first = await execute()
-  const other = await ctx.agentLoop.create(brandString<SessionId>('other-values'))
+  const other = await createTestAgent(ctx, brandString<SessionId>('other-values'))
   await ctx.tools.execute({
     agent: other, signal: new AbortController().signal, log: { turn: 1, step: 1 },
     calls: [{ type: 'tool-call', id: brandString<ToolCallId>('other-call'), name: 'value', arguments: '{}' }],
@@ -128,7 +128,7 @@ it('releases values on Session unload and never restores them for a same-id inst
   await owner.dispose()
   expect(ctx.sessions.get(agent.id)).toBeUndefined()
   expect((await removed).value).toEqual({ available: false })
-  ctx.sessions.create(agent.id)
+  await createLiveSession(ctx, { id: agent.id })
   expect((await watch(event.seq).next()).value).toEqual({ available: false })
 })
 
@@ -245,7 +245,7 @@ it('discards pending PTC values if the Session unloads before its result is comm
   const unloaded = observer.next()
   await owner.dispose()
   expect((await unloaded).value).toEqual({ available: false })
-  const resumed = ctx.sessions.create(agent.id)
+  const resumed = await createLiveSession(ctx, { id: agent.id })
   const committed = resumed.append('tool/ptc-dispatch', {
     rootCallId: brandString<ToolCallId>('unloaded'), parentCallId: brandString<ToolCallId>('unloaded'), subCallId: callId,
     name: 'value', arguments: {}, content: [{ type: 'text', text: 'rendered' }], isError: false,

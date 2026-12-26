@@ -10,7 +10,9 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId, SESSION_FORMAT_VERSION, type SessionHeader } from '@deepseek-ai/dsh-session'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId, SESSION_FORMAT_VERSION, type SessionHeader } from '@deepseek-ai/dsh-session'
 import SessionPersistence, { SessionPersistenceRevision, type SessionHandle, type SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import Storage from '@deepseek-ai/dsh-storage'
 import type {} from '@deepseek-ai/dsh-agent'
@@ -46,6 +48,8 @@ afterEach(async () => {
 })
 
 class HeaderPersistence extends SessionPersistence {
+  capabilities() { return { delete: false } }
+  reserveDeletion(): Promise<never> { throw new Error('must not reserve a deletion') }
   readonly records = new Map<SessionId, SessionHeader>()
   beforeStat: ((id: SessionId) => Promise<void>) | undefined
   create(): Promise<SessionHandle> { throw new Error('must not create a Session') }
@@ -108,10 +112,11 @@ async function harness() {
   await ctx.plugin(TypertRegistry)
   await ctx.plugin(RemoteAccessService)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(HeaderPersistence)
   await ctx.plugin(WorkspaceRegistry)
-  ctx.sessions.create(A)
-  ctx.sessions.create(B)
+  await createLiveSession(ctx, { id: A })
+  await createLiveSession(ctx, { id: B })
   const persistence = ctx.sessionPersistence as HeaderPersistence
   persistence.records.set(C, { id: C, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false })
   const config: HostMailboxConfig = { privateRoot: join(root, 'mailbox'), lockWaitMs: 0, maxRecords: 10, maxRecordBytes: 4096, selectionTtlMs: 1000 }

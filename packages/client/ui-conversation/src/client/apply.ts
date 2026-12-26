@@ -1,3 +1,4 @@
+import { HarnessError } from '@deepseek-ai/dsh-llm/error'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 /** Registers the target-neutral Conversation assembly, shell, input, and docks. */
 import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
@@ -10,6 +11,7 @@ import { createSnapshotStore, type BoundActions } from '@deepseek-ai/dsh-client-
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 // Type-only service and declaration merges used by this assembly.
+import type {} from '@deepseek-ai/dsh-client-commands/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
@@ -67,12 +69,12 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
 }
 
 /**
- * Services required by the Conversation plugin. `uiSession.sessionStatus` provides the `useSessionStatus` hook the
+ * Services required by the Conversation plugin. `uiSession:sessionStatus` provides the `useSessionStatus` hook the
  * Conversation shell renders with, and `uiResponsive` provides the input bar's `useMobile`, so the plugin unloads and
  * reloads with them.
  */
 export const inject = [
-  'slots', 'sessions', 'fileUpload', 'uiSession', 'uiSession.sessionStatus', 'uiWorkspace', 'locale', 'configForms',
+  'slots', 'sessions', 'fileUpload', 'uiSession', 'uiSession:sessionStatus', 'uiWorkspace', 'locale', 'configForms',
   'uiResponsive',
 ]
 
@@ -125,17 +127,6 @@ interface WorkspaceNavigation {
   ): Promise<void>
 }
 
-/** Action registration used by the composer without importing its command-UI consumer. */
-interface FileCommandRegistry {
-  register(contribution: {
-    name: string
-    label(): string
-    icon: typeof IconPaperclipOutlineRegular
-    available(session: { sessionId: SessionId }): boolean
-    ui: { kind: 'action'; run(session: { sessionId: SessionId }): void }
-  }): () => void
-}
-
 /** Resolve the session-scoped Conversation action face, failing loud. */
 function scopedConversation(sessions: ISessions, id: SessionId): IConversation {
   const scoped = sessions.scope(id)
@@ -170,9 +161,9 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
   ctx.effect(() => () => { referencePreference.dispose() }, 'ui-conversation: reference preference')
   const openSessionReference = (origin: SessionId, raw: string, id: SessionId | undefined): void => {
     const binding = sessions.binding(origin)
-    if (binding === undefined) throw new Error('Session reference requires its originating Conversation')
+    if (binding === undefined) throw new HarnessError('Session reference requires its originating Conversation', 'SESSION_REFERENCE_ORIGIN_LOST')
     const target = sessionReferenceTarget(raw, id)
-    if (sessions.list.getSnapshot().byId[target] === undefined) throw new Error('Referenced Session is unavailable')
+    if (sessions.list.getSnapshot().byId[target] === undefined) throw new HarnessError('Referenced Session is unavailable', 'SESSION_REFERENCE_UNAVAILABLE')
     inputHub.shellFor(binding).actions.persistDraft()
     workspaceNavigation.openSession(target)
   }
@@ -342,8 +333,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
   const composerBlocks = new ComposerBlockRegistry()
 
   ctx.inject(['commandUi'], (scope) => {
-    const commands = scope.get('commandUi') as FileCommandRegistry
-    scope.effect(() => commands.register({
+    scope.effect(() => scope.commandUi.register({
       name: 'file',
       label: () => t('input.file'),
       icon: IconPaperclipOutlineRegular,
@@ -383,6 +373,13 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     },
   }, ConversationRoot)
 
+  // One source for every occurrence: the workspace control renders the mark list only while it holds an entry, so
+  // a composition without one keeps the control's markup.
+  const workspaceMark: ConversationInjected['hooks']['workspaceMark'] = {
+    getSnapshot: () => slots.entries('conversation.hero.workspace.mark').length > 0,
+    subscribe: listener => slots.subscribe('conversation.hero.workspace.mark', listener),
+  }
+
   const registerConversationContent = () => slots.registerFactory({
     name: 'conversation.content',
     scope: 'session-maybe',
@@ -394,7 +391,9 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
       'conversation.input.dock': { kind: 'list', scope: 'session' },
       'conversation.hero.frame': { kind: 'hoc', scope: 'root' },
       'conversation.hero.brand.mark': { kind: 'single', scope: 'root' },
+      'conversation.hero.headline': { kind: 'hoc', scope: 'root', inline: true },
       'conversation.hero.workspace': { kind: 'single', scope: 'root' },
+      'conversation.hero.workspace.mark': { kind: 'list', scope: 'session', inline: true },
       'conversation.hero.agentPreset': { kind: 'single', scope: 'session-maybe' },
       'conversation.hero.options': { kind: 'list', scope: 'session' },
     },
@@ -405,6 +404,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     inject: (sessionId: SessionId | undefined): ConversationInjected => ({
       hooks: {
         composerBlock: sessionId === undefined ? ABSENT_BLOCK : composerBlocks.storeFor(sessionId),
+        workspaceMark,
       },
       moveDraft: (nextId) => {
         if (sessionId !== undefined && nextId !== sessionId) {
@@ -529,6 +529,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
           toggleCommandMenu: undefined,
           stop: undefined,
           retry: undefined,
+          resumeQueue: undefined,
           hooks: {
             stopShortcut,
             busyEnter: submissionPolicy.busyEnter,
@@ -609,6 +610,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
           },
         stop: () => { stop(sessionId) },
         retry: (failureSeq) => { inputHub.retry(sessionId, failureSeq) },
+        resumeQueue: () => scopedConversation(sessions, sessionId).resumeQueue(),
         hooks: {
           stopShortcut,
           busyEnter: submissionPolicy.busyEnter,

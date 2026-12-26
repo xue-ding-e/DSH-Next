@@ -50,9 +50,8 @@ export const createDirectoryHost: DirectoryHostFactory = async () => {
     writeSupport(supported) { (ctx.sandbox as SupportedSandbox).supported = supported },
     async replaceSession() {
       const old = handle.agent
-      const events = old.session.snapshotEvents()
       await handle.dispose()
-      handle = await ctx.agents.create({ sessionId: old.id, meta: { cwd: primary }, seed: events })
+      handle = await ctx.agents.resume({ resumeSessionId: old.id })
     },
     async initializeWorkspace() {
       await ctx.plugin(Storage)
@@ -60,13 +59,12 @@ export const createDirectoryHost: DirectoryHostFactory = async () => {
       const domain = new DomainFacility(ctx, { backend: 'memory', routes: {} })
       ctx.storage.mount('domain', domain)
       ctx.provide('storageDomain', domain)
-      ctx.provide('sessionPersistence', { list: async () => [] } as never)
       await ctx.plugin(WorkspaceRegistry).await()
       ctx.typert.register(validateTypertManifest('@deepseek-ai/dsh-api-workspace-controller', WORKSPACE_TYPERT))
       await ctx.plugin(WorkspaceController, { documentsDirectory: primary }).await()
       const workspace = await ctx.workspaceRegistry.create(primary)
       await workspace.attachSession(handle.agent.id)
-      return workspaceView(workspace)
+      return workspaceView(workspace, ctx.workspaceRegistry.environments)
     },
     async invokeWorkspace(request) {
       try {

@@ -4,7 +4,9 @@ import { AgentModel, type Agent } from '@deepseek-ai/dsh-agent'
 import { AttachmentId, type FileAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { MessageId } from '@deepseek-ai/dsh-llm/types'
-import { Session, SessionId, SessionStore, type UserMessage } from '@deepseek-ai/dsh-session'
+import { createLiveSession, createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { type Session, SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
 import { SessionQueryEngine, type SessionObservation } from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-commands'
@@ -31,21 +33,22 @@ function agentFor(ctx: Context, session: Session): Agent {
     model: new AgentModel(() => ({ lastUsed: null, pending: null }), session, options),
     inbox: { nextTurn: [], nextStep: [], append: unexpected, prepend: unexpected, clear: unexpected,
       replace: unexpected, remove: unexpected, recall: unexpected, splice: unexpected },
-    whenIdle: unexpected, runMaintenance: unexpected, send: unexpected, inject: unexpected,
+    wake: unexpected, whenIdle: unexpected, runMaintenance: unexpected, send: unexpected, inject: unexpected,
     steer: unexpected, followup: unexpected, cancel: unexpected,
   }
 }
 
-function fixture() {
+async function fixture() {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
-  const sessions = new SessionStore(ctx)
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   const query = new HistoryQuery(ctx)
-  const source = sessions.create(SessionId('source'))
+  const source = await createLiveSession(ctx, { id: SessionId('source') })
   source.append('user/message', MESSAGE, { surfaceOp: 'append' })
   source.append('user/message', { ...MESSAGE, id: brandString<MessageId>('other-message'), content: [{ type: 'text', text: 'No file' }] }, { surfaceOp: 'append' })
   source.append('user/message', { ...MESSAGE, id: brandString<MessageId>('injected'), source: { kind: 'system-prompt' } }, { surfaceOp: 'append' })
-  const target = agentFor(ctx, sessions.create(SessionId('child')))
+  const target = agentFor(ctx, await createLiveSession(ctx, { id: SessionId('child') }))
   const sourceAgent = agentFor(ctx, source)
   const live = new Map([[target.id, target], [sourceAgent.id, sourceAgent]])
   ctx.provide('agents', { get: (id: SessionId) => live.get(id) } satisfies Pick<Context['agents'], 'get'>)
@@ -54,41 +57,42 @@ function fixture() {
   ctx.provide('connection', { fetch: { register: () => unregister } satisfies Pick<Context['connection']['fetch'], 'register'> })
   const service = new FileUploads(ctx)
   const request = { sourceSessionId: source.id, messageId: MESSAGE.id, contentIndex: 1, attachmentId: FILE.attachmentId }
-  return { ctx, sessions, query, source, target, sourceAgent, live, service, request }
+  return { ctx, query, source, target, sourceAgent, live, service, request }
 }
 
 describe('history-authorized file restaging', () => {
   it('mints fresh receipts for the child only and leaves the source log and inbox unchanged', async () => {
-    const f = fixture()
+    const f = await fixture()
     using before = await f.query.observeSession(f.source.id, { projectionMode: 'none' })
-    const original = JSON.stringify(before.events)
+    const original = JSON.stringify(await before.data.readEvents())
     const first = await f.service.stageHistory(f.target, f.request, new AbortController().signal)
     const second = await f.service.stageHistory(f.target, f.request, new AbortController().signal)
     expect(first.file).toEqual(FILE)
     expect(second.receiptId).not.toBe(first.receiptId)
     expect(f.service.resolve(f.target, first.receiptId)).toEqual({ type: 'file', attachment: FILE })
     expect(f.service.resolve(f.sourceAgent, first.receiptId)).toBeUndefined()
-    expect(f.service.resolve({ ...f.target, session: Session.create(f.target.id) }, first.receiptId)).toBeUndefined()
+    const replacement = await createUnpublishedSession(f.ctx, { id: f.target.id })
+    expect(f.service.resolve({ ...f.target, session: replacement }, first.receiptId)).toBeUndefined()
     using binding = f.service.bindPrompt(f.target, [first.receiptId], 'child-prompt')
     binding.commit()
     f.service.retirePrompt(f.target, 'child-prompt')
     expect(f.service.resolve(f.target, first.receiptId)).toBeUndefined()
     expect(f.service.resolve(f.target, second.receiptId)).toBeDefined()
     using after = await f.query.observeSession(f.source.id, { projectionMode: 'none' })
-    expect(JSON.stringify(after.events)).toBe(original)
+    expect(JSON.stringify(await after.data.readEvents())).toBe(original)
     expect(f.sourceAgent.inbox.nextTurn).toEqual([])
     expect(f.target.inbox.nextTurn).toEqual([])
   })
 
-  it('declares both source and receiving Sessions for Remote access checks', () => {
-    const f = fixture()
+  it('declares both source and receiving Sessions for Remote access checks', async () => {
+    const f = await fixture()
     const reader = remoteMethods(f.service).find(method => method.method === 'stageHistory')?.resources?.session
     expect(reader).toBeDefined()
     expect(reader!(f.target.id, f.request, new AbortController().signal)).toEqual([f.target.id, f.source.id])
   })
 
   it('preserves distinct stored names when one human message repeats the same file bytes', async () => {
-    const f = fixture()
+    const f = await fixture()
     const renamed = { ...FILE, name: 'second-report.csv' }
     const repeated = { ...MESSAGE, id: brandString<MessageId>('repeated-file'), content: [
       { type: 'file' as const, attachment: FILE }, { type: 'file' as const, attachment: renamed },
@@ -103,8 +107,8 @@ describe('history-authorized file restaging', () => {
   })
 
   it('rejects another Session, the wrong message, a different attachment, and non-human input', async () => {
-    const f = fixture()
-    const other = f.sessions.create(SessionId('unrelated'))
+    const f = await fixture()
+    const other = await createLiveSession(f.ctx, { id: SessionId('unrelated') })
     for (const request of [
       { ...f.request, sourceSessionId: other.id },
       { ...f.request, sourceSessionId: SessionId('missing') },
@@ -124,7 +128,7 @@ describe('history-authorized file restaging', () => {
   })
 
   it('releases its observation after both successful staging and authorization refusal', async () => {
-    const f = fixture()
+    const f = await fixture()
     const observe = f.query.observeSession.bind(f.query)
     const released = vi.fn()
     const spy = vi.spyOn(f.query, 'observeSession').mockImplementation(async (id, options) => {
@@ -140,7 +144,7 @@ describe('history-authorized file restaging', () => {
   })
 
   it.each(['cancel', 'dispose', 'replace'] as const)('grants no receipt after %s during source observation', async (kind) => {
-    const f = fixture()
+    const f = await fixture()
     const ready = Promise.withResolvers<SessionObservation>()
     const source = await f.query.observeSession(f.source.id, { projectionMode: 'none' })
     const released = vi.fn(() => { source[Symbol.dispose]() })
@@ -150,25 +154,24 @@ describe('history-authorized file restaging', () => {
     const pending = f.service.stageHistory(f.target, f.request, controller.signal)
     if (kind === 'cancel') controller.abort()
     else if (kind === 'dispose') f.live.delete(f.target.id)
-    else f.live.set(f.target.id, agentFor(f.ctx, Session.create(f.target.id)))
+    else f.live.set(f.target.id, agentFor(f.ctx, await createUnpublishedSession(f.ctx, { id: f.target.id })))
     ready.resolve({ ...source, [Symbol.dispose]: released })
     await expect(pending).rejects.toThrow()
     expect(released).toHaveBeenCalledOnce()
   })
 
   it('rejects cancelled requests and subagent targets before reading history', async () => {
-    const f = fixture()
+    const f = await fixture()
     const spy = vi.spyOn(f.query, 'observeSession')
     onTestFinished(() => { spy.mockRestore() })
     await expect(f.service.stageHistory(f.target, f.request, AbortSignal.abort())).rejects.toThrow()
-    const subagent = agentFor(f.ctx, Session.create(SessionId('subagent'), undefined,
-      { ...f.target.session.header, id: SessionId('subagent'), origin: 'subagent' }))
+    const subagent = agentFor(f.ctx, await createUnpublishedSession(f.ctx, { id: SessionId('subagent'), meta: { origin: 'subagent' } }))
     await expect(f.service.stageHistory(subagent, f.request, new AbortController().signal)).rejects.toMatchObject({ code: 'subagent/attachment-invalid' })
     expect(spy).not.toHaveBeenCalled()
   })
 
   it('revokes staged authority when its target Session is disposed', async () => {
-    const f = fixture()
+    const f = await fixture()
     const staged = await f.service.stageHistory(f.target, f.request, new AbortController().signal)
     f.ctx.emit('session/disposed', f.target.session)
     expect(f.service.resolve(f.target, staged.receiptId)).toBeUndefined()

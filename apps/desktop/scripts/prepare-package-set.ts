@@ -23,12 +23,13 @@ import {
   parseDesktopCorePackageSet,
   type DesktopCorePackageRecord,
 } from '../src/core-package-set.ts'
+import { WINDOWS_CUA_RUNTIME_FILES } from '../../../scripts/cua-helper/windows-runtime-files.ts'
 import { capture } from '../../../scripts/release/process.ts'
 import { tarballFiles } from '../../../scripts/release/tarball.ts'
 import { desktopTargetPlatform, resolveDesktopBuildTarget, resolveDesktopTargetBuildPaths } from './desktop-build-paths.mjs'
 
 const DSH_PACKAGE = '@deepseek-ai/dsh'
-const CUA_BUNDLE = '@deepseek-ai/dsh-cua-bundle'
+const WEB_APP = '@deepseek-ai/dsh-web-app'
 const WINDOWS_CUA_PROVIDER = '@deepseek-ai/dsh-cua-windows'
 const ROOT_PACKAGES = [DSH_PACKAGE, DESKTOP_HOST_PACKAGE] as const
 const APP_ROOT = resolve(import.meta.dirname, '..')
@@ -157,13 +158,12 @@ export function prepareDesktopPackageSet(
   const host = selected.find(packed => packed.manifest.name === DESKTOP_HOST_PACKAGE)
   if (host === undefined) throw new Error(`desktop package set: selected closure omits ${DESKTOP_HOST_PACKAGE}`)
   assertDesktopHostPackageFiles(tarballFiles(host.tarball))
-  if (target.platform === 'win32' && selected.some(packed => packed.manifest.name === CUA_BUNDLE)) {
+  if (target.platform === 'win32' && selected.some(packed => packed.manifest.name === WEB_APP)) {
     const provider = selected.find(packed => packed.manifest.name === WINDOWS_CUA_PROVIDER)
     if (provider === undefined) throw new Error(`desktop package set: selected closure omits ${WINDOWS_CUA_PROVIDER}`)
     const files = new Set(tarballFiles(provider.tarball))
     const directory = `package/native/bin/win-${target.arch}`
-    for (const name of ['dsh-cua-windows.exe', 'dsh-cua-windows.dll', 'dsh-cua-windows.deps.json',
-      'dsh-cua-windows.runtimeconfig.json', 'hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll']) {
+    for (const name of [...WINDOWS_CUA_RUNTIME_FILES, 'dsh-app-cast-helper.exe', 'dsh-app-cast-helper.json']) {
       const file = `${directory}/${name}`
       if (!files.has(file)) throw new Error(`desktop package set: ${WINDOWS_CUA_PROVIDER} tarball omits required file: ${file}`)
     }

@@ -56,7 +56,7 @@ export async function downloadInstaller(
   const cacheDirectory = target.cacheDirectory
   const fromPending = relative(dirname(destination), cacheDirectory)
   if (fromPending === '' || (!isAbsolute(fromPending) && fromPending !== '..' && !fromPending.startsWith(`..${sep}`))) {
-    throw new Error('Desktop installer cache must be outside the updater staging directory')
+    throw new HarnessError('Desktop installer cache must be outside the updater staging directory', 'DESKTOP_UPDATE_CACHE_DIRECTORY')
   }
   const key = createHash('sha256').update(target.digest).update(target.version).digest('hex')
   const name = `installer-${key}.partial`
@@ -127,7 +127,7 @@ async function copyInstaller(source: string, destination: string, digest: string
 async function prepareCache(directory: string, current: string, signal: AbortSignal): Promise<Stats | undefined> {
   signal.throwIfAborted()
   await mkdir(directory, { recursive: true, mode: 0o700 })
-  if (!(await lstat(directory)).isDirectory()) throw new Error('Desktop installer cache must be a directory')
+  if (!(await lstat(directory)).isDirectory()) throw new HarnessError('Desktop installer cache must be a directory', 'DESKTOP_UPDATE_CACHE_DIRECTORY')
   let cached: Stats | undefined
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     if (!/^installer-[0-9a-f]{64}\.partial$/.test(entry.name)) continue
@@ -138,7 +138,7 @@ async function prepareCache(directory: string, current: string, signal: AbortSig
     } else if (entry.isFile() || entry.isSymbolicLink()) {
       await unlink(path)
     } else if (entry.name === current) {
-      throw new Error('Desktop installer cache entry must be a regular file')
+      throw new HarnessError('Desktop installer cache entry must be a regular file', 'DESKTOP_UPDATE_CACHE_ENTRY')
     }
   }
   return cached

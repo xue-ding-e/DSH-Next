@@ -121,7 +121,7 @@ export const INVALID_CREDENTIAL_CODE = 'INVALID_CREDENTIAL' satisfies BuiltinLlm
  * Adapters classify it as recoverable precisely because retrying the identical
  * bytes cannot succeed, while retrying a *reduced* request can.
  */
-export const REQUEST_TOO_LARGE_CODE = 'REQUEST_TOO_LARGE'
+export const REQUEST_TOO_LARGE_CODE = 'REQUEST_TOO_LARGE' satisfies BuiltinLlmFailureCode
 
 /** Structured codes and plain phrases that explicitly name a context bound being exceeded. */
 const STRUCTURED_CONTEXT_OVERFLOW = new RegExp(

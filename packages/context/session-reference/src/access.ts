@@ -5,6 +5,15 @@ import type { Principal } from '@deepseek-ai/dsh-typert-protocol'
 import { SessionReferenceError } from './config.ts'
 
 /**
+ * Whether the caller needs explicit source grants and bounded previews.
+ * @param principal - authenticated caller, including deployment-specific principal kinds.
+ * @returns true for remote callers other than the owner.
+ */
+export function isRestrictedReferenceCaller(principal: { readonly kind: string } | undefined): boolean {
+  return principal !== undefined && principal.kind !== 'owner'
+}
+
+/**
  * Check an unrestricted resource grant, not permission for one history page.
  * Conditional policies receive no fabricated request arguments and must refuse
  * when their required page or prompt restrictions cannot be established.
@@ -18,9 +27,9 @@ export function mayReferenceSession(
   access: Pick<RemoteAccessService, 'decide'> | undefined,
   principal: Principal | undefined,
   sessionId: SessionId,
-  action: 'session/page' | 'session/prompt',
+  action: 'session/events' | 'session/prompt',
 ): boolean {
-  if (principal === undefined || principal.kind === 'owner') return true
+  if (principal === undefined || !isRestrictedReferenceCaller(principal)) return true
   return access?.decide({ principal, action, resources: [{ kind: 'session', id: sessionId }] }).kind === 'allow'
 }
 

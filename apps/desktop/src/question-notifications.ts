@@ -1,4 +1,5 @@
 /** Owns native question reminders and restricts their IPC to the primary product document. */
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import { ipcMain, Notification, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import type {
   DesktopQuestionNotification, DesktopQuestionNotificationEvent, DesktopQuestionNotificationResult,
@@ -120,13 +121,13 @@ export function installDesktopQuestionNotifications(authorize: (event: IpcMainIn
 }
 
 function parseId(value: unknown): QuestionNotificationId {
-  if (typeof value !== 'string' || value.length === 0) throw new TypeError('Invalid question notification id')
+  if (typeof value !== 'string' || value.length === 0) throw new HarnessError('Invalid question notification id', 'DESKTOP_QUESTION_INVALID_ID')
   return value as QuestionNotificationId
 }
 
 function parseNotification(value: unknown): DesktopQuestionNotification {
   if (typeof value !== 'object' || value === null
     || !('id' in value) || !('title' in value) || typeof value.title !== 'string' || value.title.length === 0
-    || !('body' in value) || typeof value.body !== 'string') throw new TypeError('Invalid question notification')
+    || !('body' in value) || typeof value.body !== 'string') throw new HarnessError('Invalid question notification', 'DESKTOP_QUESTION_INVALID_NOTIFICATION')
   return { id: parseId(value.id), title: value.title, body: value.body }
 }

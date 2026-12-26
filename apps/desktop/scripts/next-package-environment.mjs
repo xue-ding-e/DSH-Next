@@ -32,3 +32,14 @@ export function isNextDesktopPackage(environment) {
   }
   return true
 }
+
+/**
+ * Next publishes one Windows feed and packages macOS launchers.
+ * @param {string} target Resolved package target.
+ * @throws If no isolated Next installation and update path exists for this target.
+ */
+export function assertNextDesktopTarget(target) {
+  if (!['win-x64', 'mac-x64', 'mac-arm64'].includes(target)) {
+    throw new Error(`Next desktop package: unsupported distribution target ${target}`)
+  }
+}

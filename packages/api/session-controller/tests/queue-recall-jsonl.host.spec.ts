@@ -7,7 +7,9 @@ import { expect, it, onTestFinished } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
-import SessionStore, { Session, SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { createUnpublishedSession, MemorySessionDataService, prepareStoredSession, replaySessionFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { type Session, SessionId, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local'
@@ -21,7 +23,8 @@ import type { SessionRequestId } from '../src/types.ts'
 async function boot(root: string, contexts: Context[]): Promise<Context> {
   const configPath = join(root, 'cordis.yml')
   await writeFile(configPath, [
-    "- name: 'cordis:@deepseek-ai/dsh-session'",
+    "- name: 'cordis:@deepseek-ai/dsh-session-store'",
+    "- name: 'cordis:@deepseek-ai/dsh-session-data'",
     "- name: 'cordis:@deepseek-ai/dsh-session-projection'",
     "- name: 'cordis:@deepseek-ai/dsh-session-persistence-jsonl'",
     '  config:',
@@ -38,7 +41,8 @@ async function boot(root: string, contexts: Context[]): Promise<Context> {
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   const modules = new Map<string, unknown>([
-    ['@deepseek-ai/dsh-session', SessionStore],
+    ['@deepseek-ai/dsh-session-store', SessionStore],
+    ['@deepseek-ai/dsh-session-data', MemorySessionDataService],
     ['@deepseek-ai/dsh-session-projection', SessionProjectionRegistry],
     ['@deepseek-ai/dsh-session-persistence-jsonl', JsonlSessionPersistence],
     ['@deepseek-ai/dsh-attachment-local', LocalAttachmentStore],
@@ -68,7 +72,10 @@ async function restore(ctx: Context, id: SessionId, expectedEvents: readonly Ses
   try {
     const stored = await reader.read()
     expect(stored.events).toEqual(expectedEvents)
-    return Session.fromRestore(id, stored.events, reader.header, reader.inheritedEventCount, stored.eventState)
+    return replaySessionFixture(ctx, {
+      id, events: stored.events, header: reader.header,
+      inheritedEventCount: reader.inheritedEventCount, eventState: stored.eventState,
+    })
   } finally {
     await reader.close()
   }
@@ -85,7 +92,7 @@ it('restores a JSONL replacement at the unsealed tail with its raw conversation 
     }
   })
   const first = await boot(root, contexts)
-  const session = Session.create(SessionId('persisted-conversation-replacement'))
+  const session = await createUnpublishedSession(first, { id: SessionId('persisted-conversation-replacement') })
   const original = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'original' }] })
   const replacement = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'replacement' }] })
   const { seq } = session.append('user/message', original, { surfaceOp: 'append' })
@@ -113,7 +120,7 @@ it('recovers full queue recall identity and file bytes from JSONL in a fresh Loa
     }
   })
   const first = await boot(root, contexts)
-  const { ctx: agentContext, session, inbox } = await recallAgent(Session.create(SessionId('persistent-recall-owner')))
+  const { ctx: agentContext, session, inbox } = await recallAgent(SessionId('persistent-recall-owner'))
   const bytes = Uint8Array.of(0, 255, 1, 128, 10, 13, 0)
   const file = await first.attachments.saveFile({ name: '中文 queue.bin', data: bytes })
   const message = createUserMessage({ source: { kind: 'user' }, content: [
@@ -135,7 +142,7 @@ it('recovers full queue recall identity and file bytes from JSONL in a fresh Loa
     target: 'next-turn', removedCount: 1, inserted: [], outcome: 'canceled', recall: { requestId, message },
   } })
   expect(inbox.nextTurn).toEqual([other])
-  const fork = agentContext.sessions.fork(session, undefined, SessionId('persistent-recall-fork'))
+  const fork = prepareStoredSession(agentContext, await session.readonlyView().fork(SessionId('persistent-recall-fork'), { at: SessionSeq(session.seq - 1) }), { mode: 'create' })
   await persist(first, session)
   await persist(first, fork)
   const path = join(root, 'sessions', '_no-cwd', session.id, 'session.v4.jsonl')
@@ -150,15 +157,17 @@ it('recovers full queue recall identity and file bytes from JSONL in a fresh Loa
   const resumeFinished = Date.now()
   expect(restored).not.toBe(session)
   // A cold Session appends one ordinary resume marker; persisted events remain exact.
-  expect(restored.snapshotEvents()).toEqual([...session.snapshotEvents(), {
-    type: 'session/end-seed', data: {}, seq: session.snapshotEvents().length, time: expect.any(Number),
-  }])
-  expect(restored.snapshotEvents().at(-1)!.time).toBeGreaterThanOrEqual(resumeStarted)
-  expect(restored.snapshotEvents().at(-1)!.time).toBeLessThanOrEqual(resumeFinished)
+  const restoredEvents = restored.snapshotEvents()
+  expect(restoredEvents).toHaveLength(session.seq + 1)
+  expect(restoredEvents.slice(0, session.seq)).toEqual(session.snapshotEvents())
+  const marker = restoredEvents.at(-1)
+  expect(marker).toMatchObject({ type: 'session/end-seed', data: {}, seq: session.seq })
+  expect(marker?.time).toBeGreaterThanOrEqual(resumeStarted)
+  expect(marker?.time).toBeLessThanOrEqual(resumeFinished)
   const recalls = await second.sessionProjections.register(queueRecallProjection)
   expect(recalls.stateOf(restored).recalls).toEqual([{ requestId, message }])
-  const replayed = await recallAgent(restored)
-  expect(replayed.session.snapshotEvents()).toEqual(restored.snapshotEvents())
+  const replayed = await recallAgent(restored.id, session.snapshotEvents())
+  expect(replayed.session.snapshotEvents().slice(0, session.seq)).toEqual(session.snapshotEvents())
   const restoredInbox = replayed.inbox
   const eventCount = restored.snapshotEvents().length
   expect(restoredInbox.nextTurn).toEqual([other])
@@ -176,7 +185,7 @@ it('recovers full queue recall identity and file bytes from JSONL in a fresh Loa
   expect(restoredFork.inheritedEventCount).toBe(fork.inheritedEventCount)
   expect(restoredFork.inheritedEventCount).toBeGreaterThan(0)
   expect(recalls.stateOf(restoredFork).recalls).toEqual([])
-  expect(recalls.stateOf(second.sessions.create(SessionId('unrelated-owner'))).recalls).toEqual([])
+  expect(recalls.stateOf(await createUnpublishedSession(second, { id: SessionId('unrelated-owner') })).recalls).toEqual([])
   await second.fiber.dispose()
   expect(await readFile(path)).toEqual(physicalBefore)
 })

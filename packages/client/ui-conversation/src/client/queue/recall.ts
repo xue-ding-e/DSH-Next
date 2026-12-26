@@ -1,4 +1,5 @@
 /** Session-bound recall transaction: prepare locally before removing authoritative pending input. */
+import { HarnessError } from '@deepseek-ai/dsh-llm/error'
 import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionRequestId, SessionUpdateQueueValue } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -21,9 +22,16 @@ export class QueueRecall<T> {
   private readonly running = new Set<SessionId>()
   private readonly journal = new RecallJournal()
 
-  constructor(private readonly prepare: (session: SessionFace, item: QueuedMessage, signal?: AbortSignal, recalledRequestId?: SessionRequestId) => Promise<T>,
+  constructor(
+    private readonly prepare: (
+      session: SessionFace,
+      item: QueuedMessage,
+      signal?: AbortSignal,
+      recalledRequestId?: SessionRequestId,
+    ) => Promise<T>,
     private readonly release: (prepared: T) => void,
-    private readonly requestId: () => SessionRequestId) {}
+    private readonly requestId: () => SessionRequestId,
+  ) {}
 
   /**
    * Whether a pending row or an unresolved prior request can be recalled.
@@ -60,7 +68,11 @@ export class QueueRecall<T> {
    * on storage failure. Cancellation after a Host request does not undo a committed handoff.
    * @throws On preparation, storage, transport, or Host rejection; uncertain outcomes retain their retry identity.
    */
-  async recall(session: SessionFace, stillAccepts: () => boolean, signal?: AbortSignal): Promise<{ prepared: T; recalled: Recalled; commit(): void } | undefined> {
+  async recall(
+    session: SessionFace,
+    stillAccepts: () => boolean,
+    signal?: AbortSignal,
+  ): Promise<{ prepared: T; recalled: Recalled; commit(): void } | undefined> {
     if (this.running.has(session.sessionId)) return undefined
     this.running.add(session.sessionId)
     try {
@@ -77,9 +89,9 @@ export class QueueRecall<T> {
             const recovered = await session.updateQueue(saved.itemId, { kind: 'recover-recall', requestId: saved.requestId })
             if (!recovered.ok) {
               if (recovered.error.code === 'session/queue-item-not-found') this.journal.clear(session.sessionId, saved)
-              throw new Error(`queue recall recovery: ${recovered.error.code}`)
+              throw recovered.error
             }
-            if (recovered.value.recalled === undefined) throw new Error('queue recall recovery: missing durable result')
+            if (recovered.value.recalled === undefined) throw new HarnessError('queue recall recovery: missing durable result', 'QUEUE_RECALL_MISSING_RESULT')
             item = { id: saved.itemId, role: 'user', source: { kind: 'user' }, content: recovered.value.recalled.content }
             recalledRequestId = saved.requestId
           }
@@ -108,9 +120,9 @@ export class QueueRecall<T> {
           this.pending.delete(session.sessionId)
           this.release(operation.prepared)
         }
-        throw new Error(`queue recall: ${result.error.code}: ${result.error.message}`)
+        throw result.error
       }
-      if (result.value.recalled === undefined) throw new Error('queue recall: missing authoritative result')
+      if (result.value.recalled === undefined) throw new HarnessError('queue recall: missing authoritative result', 'QUEUE_RECALL_MISSING_RESULT')
       // No asynchronous work remains after acceptance. The caller adopts the
       // already-prepared draft synchronously, never looking up the active tab.
       operation.recalled = result.value.recalled

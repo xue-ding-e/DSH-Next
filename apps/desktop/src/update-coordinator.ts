@@ -6,7 +6,7 @@ import { HarnessError } from '@deepseek-ai/dsh-error'
 import { app } from 'electron'
 import electronUpdater, { type AppUpdater, type ProgressInfo, type UpdateInfo, type UpdateCheckResult } from 'electron-updater'
 import { getFileList } from 'electron-updater/out/providers/Provider.js'
-import { gt, valid } from 'semver'
+import { gt, prerelease, valid } from 'semver'
 import type { DesktopUpdateState } from './ipc.ts'
 import { DesktopUpdateHttpExecutor } from './updates/electron-updater/http-executor.ts'
 import { installDesktopUpdateProvider } from './updates/electron-updater/provider.ts'
@@ -37,7 +37,7 @@ export class DesktopUpdateCoordinator {
   private installOperation: Promise<DesktopUpdateState> | undefined
 
   private readonly onProgress = (progress: ProgressInfo): void => {
-    if (this.downloadGeneration !== this.generation || this.downloadOperation === undefined || this.downloaded) return
+    if (this.downloadGeneration !== this.generation || this.downloadOperation === undefined || this.isDownloaded()) return
     const percent = Math.min(100, Math.max(0, progress.percent))
     this.setState({ phase: percent >= 100 ? 'verifying' : 'downloading', ...this.target(), percent })
   }
@@ -97,7 +97,7 @@ export class DesktopUpdateCoordinator {
         } : undefined,
       )
       if (feedState !== undefined) installDesktopUpdateProvider(updater, () => {
-        if (!isDesktopUpdateChannel(this.channel)) throw new Error('desktop update: unsupported official channel')
+        if (!isDesktopUpdateChannel(this.channel)) throw new HarnessError('desktop update: unsupported official channel', 'DESKTOP_UPDATE_CHANNEL_INVALID')
         const state = feedState()
         const clientVersion = this.currentVersion()
         return {
@@ -204,7 +204,7 @@ export class DesktopUpdateCoordinator {
   async check(manual = false): Promise<DesktopUpdateState> {
     this.assertLive()
     if (this.configurationError !== undefined || this.switching > 0
-      || this.downloadOperation !== undefined || this.installOperation !== undefined || this.downloaded) return this.current
+      || this.downloadOperation !== undefined || this.installOperation !== undefined || this.isDownloaded()) return this.current
     if (!manual && this.current.phase === 'error' && this.current.failedOperation === 'download') return this.current
     this.checkOperation ??= Promise.resolve().then(() => this.doCheck())
       .finally(() => { this.checkOperation = undefined })
@@ -221,7 +221,7 @@ export class DesktopUpdateCoordinator {
   async download(version: string, revision = this.generation): Promise<DesktopUpdateState> {
     this.assertLive()
     if (revision !== this.generation || this.configurationError !== undefined || this.switching > 0) return this.current
-    if (this.downloaded || this.installOperation !== undefined) return this.current
+    if (this.isDownloaded() || this.installOperation !== undefined) return this.current
     const generation = this.generation
     this.downloadGeneration = generation
     this.downloadOperation ??= Promise.resolve().then(async () => {
@@ -230,17 +230,17 @@ export class DesktopUpdateCoordinator {
       this.assertLive()
       if (this.release.kind === 'none') throw new Error('desktop update: no checked update is available')
       if (version !== this.release.info.version) throw new Error('desktop update: download confirmation is stale')
-      if (this.downloaded) return this.current
+      if (this.isDownloaded()) return this.current
       const info = this.release.info
       this.setState({ phase: 'downloading', version, percent: 0 })
       try {
         await this.updater.downloadUpdate(this.cancellation)
-        if (generation !== this.generation || this.disposed) return this.current
-        if (!this.downloaded) throw new Error('desktop update: platform preparation did not report readiness')
+        if (this.isObsolete(generation)) return this.current
+        if (!this.isDownloaded()) throw new Error('desktop update: platform preparation did not report readiness')
         this.downloadResult?.(true)
         return this.setState({ phase: 'ready', version })
       } catch (error) {
-        if (generation !== this.generation || this.disposed) return this.current
+        if (this.isObsolete(generation)) return this.current
         this.release = { kind: 'checked', info }
         this.downloadResult?.(false, error instanceof DesktopUpdatePreparationError ? error.kind : 'download_failed')
         return this.setState(this.failure(error, 'download'))
@@ -315,7 +315,11 @@ export class DesktopUpdateCoordinator {
 
   private get candidate(): string | undefined { return this.release.kind === 'none' ? undefined : this.release.info.version }
 
-  private get downloaded(): boolean { return this.release.kind === 'downloaded' || this.release.kind === 'handed-off' }
+  private isDownloaded(): boolean { return this.release.kind === 'downloaded' || this.release.kind === 'handed-off' }
+
+  private isObsolete(generation: number): boolean {
+    return this.disposed || generation !== this.generation
+  }
 
   private assertLive(): void {
     if (this.disposed) throw new Error('desktop update: coordinator is disposed')
@@ -349,27 +353,35 @@ export class DesktopUpdateCoordinator {
       this.assertLive()
       if (!this.enabled()) throw new Error('desktop update: this application has no packaged update source')
       const result = await this.updater.checkForUpdates()
-      if (generation !== this.generation || this.disposed) return this.current
+      if (this.isObsolete(generation)) return this.current
       if (result === null) throw new Error('desktop update: no check result was returned')
       this.cancellation = result.cancellationToken
       const version = result.updateInfo.version
       if (valid(version) === null) throw new Error('desktop update: feed version is invalid')
-      if (this.channel === 'latest' && version.includes('-')) throw new Error('desktop update: latest feed contains a prerelease')
+      if (!isDesktopUpdateChannel(this.channel)) {
+        // GitHubProvider also considers beta and stable tags when the installed channel is alpha.
+        const offered = prerelease(version)?.[0] ?? 'latest'
+        const bridge = this.channel === 'rc' && offered === 'alpha' && 'tag' in result.updateInfo
+          && result.updateInfo.tag === 'v' + version.replace('-alpha.', '-rc.next-alpha.')
+        if (offered !== this.channel && !bridge) {
+          throw new HarnessError('desktop update: release does not match the installed Next channel', 'DESKTOP_UPDATE_CHANNEL_MISMATCH')
+        }
+      }
       if (!result.isUpdateAvailable || !gt(version, this.currentVersion())) {
         this.release = { kind: 'none' }
         return this.setState({ phase: 'idle' })
       }
       const info = result.updateInfo
       this.release = { kind: 'checked', info }
-      if (this.nextWindows && await restoreCachedNsisUpdate(this.updater, info)) {
-        if (generation !== this.generation || this.disposed) return this.current
+      const cached = this.nextWindows && await restoreCachedNsisUpdate(this.updater, info)
+      if (this.isObsolete(generation)) return this.current
+      if (cached) {
         this.release = { kind: 'downloaded', info }
         return this.setState({ phase: 'ready', version })
       }
-      if (generation !== this.generation || this.disposed) return this.current
       return this.setState({ phase: 'available', version })
     } catch (error) {
-      if (generation !== this.generation || this.disposed) return this.current
+      if (this.isObsolete(generation)) return this.current
       return this.failure(error, 'check')
     }
   }

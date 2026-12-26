@@ -39,7 +39,7 @@ kind: "package-reference"
 
 ### 失败与恢复
 
-本插件处理两种失败码。对带 `offloadImages` 的 `IMAGE_OFFLOAD_REQUIRED`，它按模型请求顺序遍历表层，跳过 assistant 节点和已经标记的图片，给指定数量的出现位置打标记。对 `REQUEST_TOO_LARGE`——网关在模型看到请求之前拒绝了编码后的请求体——它统计仍保留的图片出现次数并省略最老的一半，因为 token 计量对图片的计价远低于其编码字节，减半策略几轮即可收敛，而不是每张图消耗一次尝试。`compaction/summary-error` 上适用同一套恢复，因为摘要器会重放同一份历史并撞上同样的上限。没有可省略的图片时在 waterfall 上委派下游，由下游恢复或普通的轮次错误处理。每次重试不占提供方重试预算，也不追加 `llm/retry` 事件。记录选择前发生取消时会委派后续处理，不新增 `image/offload` 事件；选择提交后发生取消时停止重试，但保留省略记录。
+本插件在 `agent/request-finish` 和 `compaction/summary-error` 上按请求顺序省略最早保留的输入图片。对 `IMAGE_OFFLOAD_REQUIRED`，省略数量取自 `offloadImages`。即使模型还有可用的 token，网关也可能拒绝过大的编码请求体，因此对 `REQUEST_TOO_LARGE`，每次省略剩余图片出现次数的一半，向上取整。插件跳过助手节点和已经省略的图片。没有可省略的图片时，交给下一个监听器处理。恢复不消耗提供方重试预算，也不追加 `llm/retry` 事件。取消会停止重试并保留已经提交的省略记录。
 
 -----
 
@@ -62,7 +62,6 @@ kind: "package-reference"
 <a id="further-exploration"></a>
 ## 进一步探索
 
-- [独立的图片省略事件](../../../.agents/notes/implemented/architecture/2026-09-10-image-offload-events.zh.md)，记录持久选择、职责和被否决的方案。
 - [compaction seam](../compaction/README.zh.md)，相邻的摘要和文本剪枝操作。
 - [compaction-tool-result-pruner](../compaction-tool-result-pruner/README.zh.md)，保留图片选择并修剪工具输出的兄弟执行器。
 - [dsh-llm](../../llm/llm/README.zh.md)——`ImageBlock.offloaded`、`IMAGE_OFFLOAD_REQUIRED` 与占位投影。
@@ -101,7 +100,7 @@ kind: "package-reference"
 <details>
 <summary>维护者工作背景——点击展开</summary>
 
-本开发备注是非权威的工作背景：给维护者的备注和未决问题。已交付的行为与被接受的理由见上文各节、包代码和链接的 Agent Note。
+本开发备注是非权威的工作背景：给维护者的备注和未决问题。已交付的行为与被接受的理由见上文各节和包代码。
 
 - 产生 `IMAGE_OFFLOAD_REQUIRED` 的路由本地字节检查是过渡实现：provider 自己报告无法缓存的图片之后，adapter 把该报告换算成数量，本执行器保持不变。
 

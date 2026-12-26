@@ -57,14 +57,18 @@ export async function launchCachedNsisUpdate(updater: AppUpdater): Promise<void>
   const args = ['--updated', '/S', '--force-run']
   if (updater.installDirectory) args.push('/D=' + updater.installDirectory)
   owner.quitAndInstallCalled = true
+  let started: boolean
   try {
-    if (!await spawnInstaller(owner, installer, args, download.isAdminRightsRequired)) {
-      throw new Error('Windows installer process did not start')
-    }
+    started = await spawnInstaller(owner, installer, args, download.isAdminRightsRequired)
   } catch (error) {
     owner.quitAndInstallCalled = false
     const message = error instanceof Error ? error.message : 'Could not start the Windows update installer'
     throw new HarnessError(message, 'DESKTOP_UPDATE_NSIS_LAUNCH_FAILED', { cause: error })
+  }
+
+  if (!started) {
+    owner.quitAndInstallCalled = false
+    throw new HarnessError('Windows installer process did not start', 'DESKTOP_UPDATE_NSIS_LAUNCH_FAILED')
   }
 
   const quitFailures: unknown[] = []
@@ -80,7 +84,8 @@ export async function launchCachedNsisUpdate(updater: AppUpdater): Promise<void>
     quitFailures.push(error)
   }
   if (quitFailures.length > 0) {
-    const cause = quitFailures.length === 1 ? quitFailures[0] : new AggregateError(quitFailures)
+    // Preserve both Electron failures when notification and quit throw independently.
+    const cause = quitFailures.length === 1 ? quitFailures[0] : quitFailures
     throw new HarnessError('Windows installer started but Electron could not complete the quit handoff', NSIS_INSTALL_QUIT_FAILED, { cause })
   }
 }

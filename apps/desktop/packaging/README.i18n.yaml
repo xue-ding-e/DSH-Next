@@ -3,44 +3,50 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write apps/desktop/packaging/README.md
 /:
-  en: 9bc7767fc1bced33
-  zh: 4f6198337a573cf4
+  en: 3d86b7fda0dde566
+  zh: 14a637f797e22505
 /desktop-packaging:
   en: b35e10c88ade04fe
   zh: a2d09add03407b91
 /desktop-packaging/summary:
-  en: e98e516b9e1bd0f4
-  zh: 1a2abd7d89ef78a1
+  en: e14684546258a021
+  zh: 45d3ad907ac991e5
 /desktop-packaging/table-of-contents:
-  en: 70ec866ed7628028
-  zh: 4f13bef07375f9cd
+  en: c896c65f78231c88
+  zh: 75d68c0496d7e4cf
 /desktop-packaging/choose-a-build-path:
-  en: 9f9aa425078311fa
-  zh: 141c27ebefca2264
+  en: 132a563843279baf
+  zh: 8ca7616138c1d86e
 /desktop-packaging/dsh-next-installer-and-updates:
-  en: 719cbef70a80a68c
-  zh: 44abeb83a2946a08
+  en: f8ca76d03fbd0b32
+  zh: 9138212fcd51e8a2
 /desktop-packaging/release-versions:
-  en: 68257d70404b7e8a
-  zh: 82c53c5fd59e385f
+  en: eb366fafc3bf06d9
+  zh: 4e1b22c38e370a36
 /desktop-packaging/configuration-and-local-builds:
-  en: e9790f99cc2a1fc1
-  zh: 5f45ef700ccf88e0
+  en: 982571f413f6a540
+  zh: 3dcf7b4c4b49cf12
+/desktop-packaging/linux-runner-vm-operations:
+  en: 7e46eb98e5a1a8a6
+  zh: 5db278b0e061a739
 /desktop-packaging/windows-actions-packaging:
-  en: 9c03fde199c079c4
-  zh: 93d39ed6b97fe026
+  en: 6aa44fc72e11be3c
+  zh: 37796f5a441a3e57
+/desktop-packaging/linux-packaging-vm-recovery:
+  en: b314d4be0aab256f
+  zh: 0d5421b7c1389f23
 /desktop-packaging/macos-self-hosted-packaging:
-  en: f21352932a350771
-  zh: f9ac5b6fbc76f6ac
+  en: 512bc8f71fb65b4a
+  zh: 56df06b4ebfc6b84
 /desktop-packaging/unsigned-windows-test-installer:
-  en: f429bc0c280e2dfa
-  zh: 4adbcc9e906bdf80
+  en: a1e28f287f369742
+  zh: 1af2562e17ed639e
 /desktop-packaging/local-macos-dmg-without-release-signing:
   en: 1146bbc11be43960
   zh: 7c13543a0513c059
 /desktop-packaging/macos-release-signing-and-diagnostics:
-  en: a0b4aa1080ecf6fb
-  zh: 37d4b8934f89bee8
+  en: 5112146456cbf925
+  zh: 17ed5833357559f3
 /desktop-packaging/directory-builds-and-preparation:
   en: 5860c306375ddd63
   zh: a76e3cdbbe25c79e
@@ -48,11 +54,11 @@
   en: b42f103358d0dfd7
   zh: a534164ad9eb00da
 /desktop-packaging/runtime-file-selection-and-installation-checks:
-  en: 88d2d3c2785c4904
-  zh: d1521bd3940c4772
+  en: 315e302ba4fc096d
+  zh: dbeac3461da2098b
 /desktop-packaging/desktop-runtime-preparation:
-  en: d89288253f55175c
-  zh: 94bb439b7ab01ff7
+  en: 4ca761acdc748c74
+  zh: c33695917da06661
 /desktop-packaging/installation-and-release-verification:
   en: 641d23eb85707224
   zh: 361c3732a0421c74

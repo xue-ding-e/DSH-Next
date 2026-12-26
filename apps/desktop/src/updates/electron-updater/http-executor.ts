@@ -37,7 +37,7 @@ export class DesktopUpdateHttpExecutor extends ElectronHttpExecutor {
       throw new Error('desktop update: HTTP idle timeout must be an integer from 1000 through 2147483647')
     }
     if (resume?.cacheDirectory !== undefined && !isAbsolute(resume.cacheDirectory)) {
-      throw new Error('Desktop installer cache directory must be an absolute path')
+      throw new HarnessError('Desktop installer cache directory must be an absolute path', 'DESKTOP_UPDATE_CACHE_DIRECTORY')
     }
   }
 

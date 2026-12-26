@@ -1,4 +1,5 @@
 /** Resolve a separately owned Next data root before either Desktop or CLI accesses a profile. */
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import { cp, lstat, realpath, rename, rm } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, join, parse, relative, resolve, sep, dirname } from 'node:path'
@@ -13,13 +14,13 @@ import { NEXT_DESKTOP_IDENTITY } from './next-distribution.ts'
  */
 export function nextDesktopHome(userHome: string, configured?: string): string {
   const value = configured?.trim()
-  if (value && !isAbsolute(value)) throw new Error('Next desktop: DSH_NEXT_HOME must be absolute')
+  if (value && !isAbsolute(value)) throw new HarnessError('Next desktop: DSH_NEXT_HOME must be absolute', 'DESKTOP_NEXT_HOME_INVALID')
   const target = resolve(value || join(userHome, NEXT_DESKTOP_IDENTITY.homeDirectory))
   const upstream = resolve(userHome, '.dsh')
   const withinUpstream = relative(upstream, target)
   if (target === parse(target).root || withinUpstream === ''
     || (withinUpstream !== '..' && !withinUpstream.startsWith(`..${sep}`) && !isAbsolute(withinUpstream))) {
-    throw new Error('Next desktop: use a separate data directory, not the upstream Harness home')
+    throw new HarnessError('Next desktop: use a separate data directory, not the upstream Harness home', 'DESKTOP_NEXT_HOME_CONFLICT')
   }
   return target
 }
@@ -72,7 +73,8 @@ async function migrateUpstreamHome(upstream: string, target: string): Promise<vo
     } catch (targetError) {
       if (!(targetError instanceof Error) || !('code' in targetError) || targetError.code !== 'ENOENT') throw targetError
     }
-    throw new Error(`Next desktop: failed to migrate existing Harness data: ${error instanceof Error ? error.message : String(error)}`)
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new HarnessError(`Next desktop: failed to migrate existing Harness data: ${detail}`, 'DESKTOP_NEXT_HOME_MIGRATION', { cause: error })
   }
 }
 
@@ -91,7 +93,10 @@ async function canonicalDataRoot(path: string): Promise<string> {
     }
     if (linked) {
       try { await realpath(ancestor) }
-      catch (_error) { throw new Error('Next desktop: a separate data directory requires resolvable link ancestors') }
+      catch (error) {
+        throw new HarnessError('Next desktop: a separate data directory requires resolvable link ancestors',
+          'DESKTOP_NEXT_HOME_UNRESOLVED', { cause: error })
+      }
     }
     return canonicalizeWatchPath(path)
   }
@@ -120,7 +125,7 @@ export async function resolveNextDesktopHome(
   for (const root of protectedRoots) {
     const upstream = await canonicalDataRoot(root)
     if (contains(upstream, target) || contains(target, upstream)) {
-      throw new Error('Next desktop: use a separate data directory, not the upstream Harness home')
+      throw new HarnessError('Next desktop: use a separate data directory, not the upstream Harness home', 'DESKTOP_NEXT_HOME_CONFLICT')
     }
   }
   return target

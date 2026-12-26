@@ -14,10 +14,9 @@ import { TextSearchIndex, type SearchKeys } from '@deepseek-ai/dsh-util-text-sea
 import { createUserMessage, freezeMessage, LlmError } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, LlmCallConfig, LlmResolvedModelInfo, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-// Type-only: the `title` projection key plus the live registry and durable
-// cache Context merges — the two projection faces discovery labels from.
+// Type-only: the `title` projection key plus the registry Context merge —
+// the live and zero-I/O projection faces discovery labels from.
 import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
-import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import type {} from '@deepseek-ai/dsh-session-title'
 import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-system-prompt'
@@ -36,8 +35,9 @@ import type {
   PreparedReferencedMessage, SessionReferenceCandidate, SessionReferenceInput,
   SessionReferenceMentionCandidate, SessionReferenceSource,
 } from './types.ts'
-import { formatSessionReferenceMention, parseSessionReferenceText } from './uri.ts'
-import { mayReferenceSession, requireReferenceAccess } from './access.ts'
+import { formatSessionReferenceMention } from './grammar.ts'
+import { parseSessionReferenceText } from './uri.ts'
+import { isRestrictedReferenceCaller, mayReferenceSession, requireReferenceAccess } from './access.ts'
 
 export type * from './types.ts'
 export type { Config, SessionReferenceErrorCode } from './config.ts'
@@ -47,13 +47,8 @@ export {
   MAX_REFERENCES,
   SessionReferenceError,
 } from './config.ts'
-export {
-  SESSION_REFERENCE_SCHEME,
-  decodeSessionReferenceUri,
-  encodeSessionReferenceUri,
-  formatSessionReferenceMention,
-  parseSessionReferenceText,
-} from './uri.ts'
+export { SESSION_REFERENCE_SCHEME, encodeSessionReferenceUri, formatSessionReferenceMention } from './grammar.ts'
+export { decodeSessionReferenceUri, parseSessionReferenceText } from './uri.ts'
 
 const DEFAULT_REFERENCE_CONTEXT_FRACTION = 0.2
 
@@ -187,7 +182,7 @@ export class SessionReferenceResolver extends TypertRemoteService {
       // Session Controller records the authenticated caller on user input.
       // Text, labels and drag payloads never supply this authority.
       const source: { kind: 'user'; principal?: Principal } = message.source
-      authorizationChecks.push(() => this.checkReferenceAccess(source.principal, agent.id, references))
+      authorizationChecks.push(() => { this.checkReferenceAccess(source.principal, agent.id, references) })
       const resolved = await this.prepare(agent, content, references, route, signal, source.principal)
       const direct = freezeMessage({ ...message, content: resolved.content })
       /* v8 ignore if -- a parsed canonical mention always leaves one normalized reference */
@@ -204,7 +199,7 @@ export class SessionReferenceResolver extends TypertRemoteService {
   private checkReferenceAccess(principal: Principal | undefined, target: SessionId, inputs: readonly SessionReferenceInput[]): void {
     requireReferenceAccess(mayReferenceSession(this.ctx.get('remoteAccess'), principal, target, 'session/prompt'))
     for (const input of inputs) {
-      requireReferenceAccess(mayReferenceSession(this.ctx.get('remoteAccess'), principal, input.sessionId, 'session/page'))
+      requireReferenceAccess(mayReferenceSession(this.ctx.get('remoteAccess'), principal, input.sessionId, 'session/events'))
     }
   }
 
@@ -235,8 +230,10 @@ export class SessionReferenceResolver extends TypertRemoteService {
     }
     const targetCwd = agent.session.header.cwd
     const principal = principalOf(this.ctx.invocation)
-    const canRead = (id: SessionId): boolean => mayReferenceSession(this.ctx.get('remoteAccess'), principal, id, 'session/page')
-    const checkTarget = (): void => requireReferenceAccess(mayReferenceSession(this.ctx.get('remoteAccess'), principal, agent.id, 'session/prompt'))
+    const canRead = (id: SessionId): boolean => mayReferenceSession(this.ctx.get('remoteAccess'), principal, id, 'session/events')
+    const checkTarget = (): void => {
+      requireReferenceAccess(mayReferenceSession(this.ctx.get('remoteAccess'), principal, agent.id, 'session/prompt'))
+    }
     checkTarget()
     assertNotCancelled(signal)
     const records = (await settleWithCancellation(this.ctx.sessionQuery.listSessions(signal), signal))
@@ -263,26 +260,9 @@ export class SessionReferenceResolver extends TypertRemoteService {
   }
 
   /**
-   * The mention label and display title each listed Session's projections can answer without reading its log.
-   *
-   * Attachment is decided by the store at read time, not by the listing:
-   * a session that attached in between would otherwise be answered from a
-   * checkpoint its live log has already moved past.
-   *
-   * An attached session answers from its live registry cut, which advances
-   * with every committed event, so a rename or a just-generated title is
-   * visible immediately; its events are already in memory, so the lazy fold
-   * costs no I/O. A cold session answers from the durable checkpoint the
-   * projection cache wrote when it went cold.
-   *
-   * Nothing else is attempted. Folding a title from a log costs the whole
-   * log, and this call sits under every keystroke of `@` completion. A
-   * session that no projection can answer for — one persisted before the
-   * cache was composed — is labeled by its id and cannot be found by its
-   * title until it is opened once, which checkpoints it.
-   *
-   * Services are resolved once per call and the cache's snapshot method is
-   * bound once: a service lookup per listed session would dominate the call.
+   * Check attachment at read time because a listed Session may have opened since listing. Use live
+   * projections when attached and cached ones otherwise. Fall back to the ID instead of replaying a
+   * cold log on each keystroke.
    * @param items - the listed sessions, live or cold.
    * @returns each item with its title-backed mention label and subagent-label-first display title.
    */
@@ -291,13 +271,13 @@ export class SessionReferenceResolver extends TypertRemoteService {
   ): Array<T & { label: string; displayTitle: string }> {
     const projections = this.ctx.sessionProjections
     const attached = new Map(this.ctx.sessions.list().map(session => [session.id, session]))
-    const cache = this.ctx.get('sessionProjectionCache')
-    const cachedSnapshot = cache?.cachedSnapshot.bind(cache)
     return items.map((item) => {
       const session = attached.get(item.record.header.id)
       const snapshot = session !== undefined
-        ? projections.snapshot(session, LABEL_KEYS)
-        : cachedSnapshot?.(item.record.header, LABEL_KEYS)
+        ? projections.getProjections(session, LABEL_KEYS)
+        : projections.getProjectionsFromCache(item.record.header, LABEL_KEYS)
+      // A stopped label unit fails the listing as its own fold did.
+      if (snapshot !== undefined && 'error' in snapshot) throw snapshot.error
       const label = titleOf(snapshot) ?? item.record.header.id
       const subagent = snapshot?.values.subagent
       return {
@@ -360,7 +340,7 @@ export class SessionReferenceResolver extends TypertRemoteService {
     const acceptedContent = structuredClone(content)
     const inputs = normalizeReferences(agent.id, references, this.config.maxReferences)
     if (inputs.length === 0) return { content: acceptedContent }
-    const checkAccess = (): void => this.checkReferenceAccess(principal, agent.id, inputs)
+    const checkAccess = (): void => { this.checkReferenceAccess(principal, agent.id, inputs) }
     checkAccess()
     assertNotCancelled(signal)
     const maxReferenceBytes = await this.referenceBudget(route, signal)
@@ -388,7 +368,7 @@ export class SessionReferenceResolver extends TypertRemoteService {
 
     const rendered = this.renderSources(prepared, maxReferenceBytes)
     const omissions = await settleWithCancellation(Promise.all(rendered.map((source, index) =>
-      prepareReferenceOmission(this.ctx.get('spillStore'), agent.session.id, source, index, principal !== undefined && principal.kind !== 'owner'),
+      prepareReferenceOmission(this.ctx.get('spillStore'), agent.session.id, source, index, isRestrictedReferenceCaller(principal)),
     )), signal)
     assertNotCancelled(signal)
     checkAccess()

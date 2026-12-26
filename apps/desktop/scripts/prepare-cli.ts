@@ -10,11 +10,11 @@ import { desktopCommandIdentity, type DesktopCommandDistribution } from '../src/
  * @param platform - Target Desktop operating system.
  * @param distribution - Explicit package identity; omission preserves the official launcher.
  */
-export function prepareDesktopCli(destination: string, platform: 'darwin' | 'win32', distribution: DesktopCommandDistribution = 'official'): void {
+export function prepareDesktopCli(destination: string, platform: 'darwin' | 'win32' | 'linux', distribution: DesktopCommandDistribution = 'official'): void {
   const identity = desktopCommandIdentity(distribution)
   const name = platform === 'win32' ? identity.windowsName : identity.name
   const command = join(destination, 'bin', name)
   mkdirSync(join(destination, 'bin'), { recursive: true })
   copyFileSync(join(import.meta.dirname, '..', 'cli', name), command)
-  if (platform === 'darwin') chmodSync(command, 0o755)
+  if (platform !== 'win32') chmodSync(command, 0o755)
 }

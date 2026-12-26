@@ -24,7 +24,7 @@ export const queueRecallProjection: ProjectionDefinition<'queueRecallRecovery', 
     if (event.data.target !== 'next-turn' || event.data.removedCount !== 1 || event.data.inserted.length !== 0
       || event.data.outcome !== 'canceled' || recall.message.source.kind !== 'user'
       || state.recalls.some(value => value.requestId === recall.requestId)) {
-      throw new Error('invalid persisted queue recall handoff')
+      throw /* plain-error: The projection driver owns the typed failure for an inconsistent durable splice. */ new Error('invalid persisted queue recall handoff')
     }
     return { ...state, recalls: [...state.recalls, recall] }
   },

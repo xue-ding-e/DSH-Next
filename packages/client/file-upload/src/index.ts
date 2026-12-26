@@ -1,5 +1,6 @@
 /** Host file-upload service: streamed intake and Session-owned staged receipts. */
 
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Branded } from '@deepseek-ai/dsh-brand'
@@ -7,7 +8,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { AttachmentId, FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type { CommandFileReceiptResolver } from '@deepseek-ai/dsh-commands'
-import type { Session, SessionEvent, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, type Session, type SessionEvent, type SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import { Remote, RemoteError, remoteErrorOf, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { handleQueuedFileHttp } from './queued-file-route.ts'
@@ -131,7 +132,7 @@ export class FileUploads extends TypertRemoteService {
    * @returns disposer removing this owner on plugin unload.
    */
   registerRecallResolver(resolve: QueueRecallResolver): () => void {
-    if (this.recallResolution.resolver !== undefined) throw new Error('file-upload: recall resolver is already registered')
+    if (this.recallResolution.resolver !== undefined) throw /* plain-error: Only one Session controller owns the recall resolver. */ new Error('file-upload: recall resolver is already registered')
     this.recallResolution.resolver = resolve
     return () => {
       if (this.recallResolution.resolver === resolve) this.recallResolution.resolver = undefined
@@ -170,7 +171,9 @@ export class FileUploads extends TypertRemoteService {
     this.assertOrdinaryAgent(agent)
     using source = await this.ctx.sessionQuery.observeSession(request.sourceSessionId, { projectionMode: 'none', signal })
     signal.throwIfAborted()
-    const event = source.events.find(candidate => candidate.type === 'user/message' && candidate.data.id === request.messageId)
+    const events = await source.data.readEvents(undefined, SessionLogOffset(source.cursor + 1))
+    signal.throwIfAborted()
+    const event = events.find(candidate => candidate.type === 'user/message' && candidate.data.id === request.messageId)
     const part = event?.type === 'user/message' && event.data.source.kind === 'user'
       ? event.data.content[request.contentIndex]
       : undefined
@@ -324,14 +327,14 @@ export class FileUploads extends TypertRemoteService {
       let bytes = 0
       for await (const chunk of source) {
         request.signal.throwIfAborted()
-        if (!isCurrent()) throw new Error('pending file Session was disposed')
+        if (!isCurrent()) throw new HarnessError('pending file Session was disposed', 'QUEUED_FILE_SESSION_DISPOSED')
         bytes += chunk.byteLength
-        if (bytes > file.bytes) throw new Error('pending file exceeded its stored byte length')
+        if (bytes > file.bytes) throw new HarnessError('pending file exceeded its stored byte length', 'QUEUED_FILE_SIZE_MISMATCH')
         yield chunk
       }
       request.signal.throwIfAborted()
-      if (!isCurrent()) throw new Error('pending file Session was disposed')
-      if (bytes !== file.bytes) throw new Error('pending file did not match its stored byte length')
+      if (!isCurrent()) throw new HarnessError('pending file Session was disposed', 'QUEUED_FILE_SESSION_DISPOSED')
+      if (bytes !== file.bytes) throw new HarnessError('pending file did not match its stored byte length', 'QUEUED_FILE_SIZE_MISMATCH')
     }
     return { file, data: read() }
   }

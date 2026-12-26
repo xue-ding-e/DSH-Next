@@ -70,7 +70,7 @@ kind: "package-reference"
 
 ### 失败与恢复
 
-配置的模式无效会导致插件加载失败。不带 agent 的调用使用配置的工作区根目录。工作目录服务和 Session 标头都无法提供目录时，该 Session 的调用也使用配置的根目录。获批的显式模式仅限于请求它的调用。
+配置的模式无效会导致插件加载失败。不带 agent 的调用使用配置的工作区根目录。工作目录服务和 Session 标头都无法提供目录时，该 Session 的调用也使用配置的根目录。获批的显式模式仅限于请求它的调用。`registerExecutionMode(token, mode)` 通过 `exec.parent` 将已批准的模式传给嵌套调用，直至注册被释放。
 
 -----
 
@@ -84,11 +84,11 @@ kind: "package-reference"
 
 ### 解析优先级
 
-`resolve({ session, mode })` 返回一份完整的逐调用策略：已批准的显式模式优先于会话最后一条 `sandbox/mode` 事件，后者又优先于部署默认值。工作目录服务给出的会话目录提供工作区根目录；没有该服务时依次使用 header 目录和配置的根。执行环境中的绝对路径写法保持不变。执行限制的提供方在自己的文件系统上规范化根目录，因此远端 `symlink/..` 路径绝不会在 Harness 主机上解析。
+`resolve({ session, mode, parent })` 返回一份完整的逐调用策略：优先级从高到低依次为已批准的显式 `mode`、通过 `registerExecutionMode(token, mode)` 登记的外层 `parent` 执行 token、会话最后一条 `sandbox/mode` 事件以及部署默认值。工作目录服务给出的会话目录提供工作区根目录；没有该服务时依次使用 header 目录和配置的根。执行环境中的绝对路径写法保持不变。执行限制的提供方在自己的文件系统上规范化根目录，因此远端 `symlink/..` 路径绝不会在 Harness 主机上解析。
 
 ### 逐会话存储
 
-运行时切换是在对应会话日志中追加的一条仅写入日志的 `sandbox/mode` 事件——切换本身就是事件，任何机制都不会在带外修改模式状态。`effective = explicit grant ?? fold(events) ?? deployment default`，因此覆盖通过回放跨重启保留，两个会话也绝不会看到彼此状态。工作区标识无需自己的事件：工作目录服务的 `workingDirectory` 投影给出该会话每次调用使用的根。事件仍只进入日志；在每次请求前，归属方会把当前事实贡献给完整运行时上下文快照，agent loop（智能体循环）将该快照记录为一条带来源的 `user/message`。
+运行时切换是在对应会话日志中追加的一条仅写入日志的 `sandbox/mode` 事件——切换本身就是事件，任何机制都不会在带外修改模式状态。`effective = explicit grant ?? parent escalation ?? fold(events) ?? deployment default`，因此覆盖通过回放跨重启保留，两个会话也绝不会看到彼此状态。工作区标识无需自己的事件：工作目录服务的 `workingDirectory` 投影给出该会话每次调用使用的根。事件仍只进入日志；在每次请求前，归属方会把当前事实贡献给完整运行时上下文快照，agent loop（智能体循环）将该快照记录为一条带来源的 `user/message`。
 
 ### 模型可见文本
 
@@ -124,7 +124,7 @@ kind: "package-reference"
 
 #### 模型看到什么
 
-每个 agent 会话的当前运行时上下文快照中都有一项 `sandbox:policy` 贡献。它不枚举已挂载的能力。工具插件继续负责操作与升权引导，批准策略单独贡献给同一份快照，计划引导仍由 `dsh-plan-mode` 的系统段落管理。
+每个 agent 会话的当前运行时上下文快照中都有一项 `sandbox:policy` 贡献。它不枚举已挂载的能力。工具插件继续负责操作与升权引导，批准策略单独贡献给同一份快照，计划引导仍由 `dsh-plan-mode` 的系统段落管理。当 `ctx.execHostPolicy` 报告模型无法切换主机且 Session 选中了执行主机时，`workspace-write` 文本以该主机上的目录作为会话工作区，且不列出本机的任何额外可写目录。
 
 ##### 只读
 
