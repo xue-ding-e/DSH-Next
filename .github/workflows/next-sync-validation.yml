@@ -201,6 +201,9 @@ jobs:
         with:
           version: 11.28.5
       - run: pnpm install --frozen-lockfile
+      - name: Initialize the Windows SDK and report installed .NET versions
+        timeout-minutes: 3
+        run: dotnet --info
       - name: Build and verify Windows x64 application capture
         run: node .github/validation/next-app-cast.mjs
       - name: Verify native installer and uninstaller behavior

@@ -78,6 +78,7 @@ describe('desktop toolchain preflight', () => {
     directories.push(empty)
     const failures = await probeDesktopToolchain('win32', { PATH: empty })
     expect(failures.find(failure => failure.tool === 'pwsh')?.detail).toContain('PowerShell 7')
+    expect(failures.find(failure => failure.tool === 'dotnet')?.detail).toContain('dotnet was not found on PATH')
   })
 
   it.skipIf(process.platform !== 'win32')('accepts the Windows Authenticode toolchain', async () => {

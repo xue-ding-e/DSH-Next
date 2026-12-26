@@ -355,7 +355,7 @@ NSIS removes its temporary extraction tree during installation, before the compl
 
 ## Desktop runtime preparation
 
-Windows x64 and ARM64 packaging requires .NET SDK 10 or later on PATH to build the Computer Use helper for the target architecture. The installed `dsh-cua-windows.exe` targets `net48` and uses the system .NET Framework 4.8 runtime. Desktop keeps `dsh-cua-windows.exe.config`, `CuaProtocol.dll` and all other local dependencies beside the executable outside ASAR. The packaged smoke check launches the helper without provider arguments and expects `INVALID_ARGUMENT` on stderr and a nonzero exit code.
+Windows x64 and ARM64 packaging requires .NET SDK 10 or later on PATH to build the Computer Use helper for the target architecture. The installed `dsh-cua-windows.exe` targets `net48` and uses the system .NET Framework 4.8 runtime. Desktop keeps `dsh-cua-windows.exe.config`, `CuaProtocol.dll` and all other local dependencies beside the executable outside ASAR. The packaged smoke check launches the helper without provider arguments and expects `INVALID_ARGUMENT` on stderr and a nonzero exit code. The Next validation and release workflows run `dotnet --info` before packaging. The version probe allows two minutes for SDK initialization and reports a timeout separately from a missing executable or an unsupported SDK.
 
 Windows prepares Electron and primary-runtime concurrently; macOS prepares them serially. CLI preparation and `versions.json` publication require both payloads to succeed. If either Windows payload fails, preparation waits for the other to settle before reporting failure and publishes neither CLI resources nor versions. Nested preparation timings overlap and must not be added together.
 

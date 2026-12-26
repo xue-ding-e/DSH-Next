@@ -355,7 +355,7 @@ NSIS 在安装阶段清理临时解压目录，完成后才显示完成页或自
 
 ## Desktop 运行时准备
 
-在 Windows 上打包 x64 或 ARM64 版本时，PATH 中须有 .NET SDK 10 或更高版本，用于构建目标架构的 Computer Use helper。安装后的 `dsh-cua-windows.exe` 以 `net48` 为目标，使用系统的 .NET Framework 4.8 运行时。Desktop 将 `dsh-cua-windows.exe.config`、`CuaProtocol.dll` 和其他本地依赖与可执行文件一起放在 ASAR 外的同一目录。打包冒烟检查不传提供方参数直接启动 helper，要求标准错误输出包含 `INVALID_ARGUMENT` 且退出码非零。
+在 Windows 上打包 x64 或 ARM64 版本时，PATH 中须有 .NET SDK 10 或更高版本，用于构建目标架构的 Computer Use helper。安装后的 `dsh-cua-windows.exe` 以 `net48` 为目标，使用系统的 .NET Framework 4.8 运行时。Desktop 将 `dsh-cua-windows.exe.config`、`CuaProtocol.dll` 和其他本地依赖与可执行文件一起放在 ASAR 外的同一目录。打包冒烟检查不传提供方参数直接启动 helper，要求标准错误输出包含 `INVALID_ARGUMENT` 且退出码非零。Next 验证和发布流程在打包前执行 `dotnet --info`。版本探测为 SDK 初始化预留两分钟，并区分超时、缺少可执行文件和版本不受支持。
 
 Windows 并行准备 Electron 和 primary-runtime；macOS 串行准备二者。只有两份运行时资源均成功，才会准备 CLI 并写入 `versions.json`。任一 Windows 运行时准备失败时，流程会等待另一路结束后再报告失败，且不写入 CLI 资源或版本记录。嵌套准备阶段的计时存在重叠，不能直接相加。
 

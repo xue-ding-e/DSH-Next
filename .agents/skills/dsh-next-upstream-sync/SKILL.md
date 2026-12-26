@@ -25,7 +25,7 @@ gh issue list -R $repo --state open --search 'Next upstream in:title'
 
 4. 从刷新后的 `origin/main` 读取本规则，旧工作区可用 `git show origin/main:.agents/skills/dsh-next-upstream-sync/SKILL.md`。`$base` 等于 `$target` 时，源码已经同步。若上轮发包失败、草稿未发布或有遗留同步 Issue，继续处理其验收。不同的 SHA 使用 `$base`、`$parent` 和 `$target` 三方合入。游标承接上次已解决的差异。官方再次编辑同一段代码时，依据本次双方改动重新判断。
 
-通过 `git merge-tree --write-tree --merge-base=HEAD HEAD HEAD` 确认 Git 支持显式基线，并用 `git cat-file -e <SHA>^{commit}` 确认三个提交可读。缺少官方对象时从官方抓取已固定的提交。对照仓库根 `package.json` 的 `engines.node`、`packageManager` 和工作流选择工具版本，核对实际运行的 `node -v` 和 `pnpm -v`。Windows 构建还要对照原生工程的 C# 语言版本与目标框架核实 `dotnet --list-sdks`。必要时把校验过的 SDK 加入本次进程的 PATH，分别运行打包端和协议测试端的构建。
+通过 `git merge-tree --write-tree --merge-base=HEAD HEAD HEAD` 确认 Git 支持显式基线，并用 `git cat-file -e <SHA>^{commit}` 确认三个提交可读。缺少官方对象时从官方抓取已固定的提交。对照仓库根 `package.json` 的 `engines.node`、`packageManager` 和工作流选择工具版本，核对实际运行的 `node -v` 和 `pnpm -v`。Windows 构建还要对照原生工程的 C# 语言版本与目标框架核实 `dotnet --list-sdks`。检查构建日志中的 `dotnet --info` 和实际选择的 SDK。首次启动超时、PATH 缺项及 SDK 版本过低分别排查。必要时把校验过的 SDK 加入本次进程的 PATH，分别运行打包端和协议测试端的构建。
 
 ## GitHub 托管任务与按需接手
 

@@ -83,6 +83,11 @@ jobs:
         if: steps.release.outputs.build == 'true' || steps.release.outputs.published_tag != ''
         run: pnpm install --frozen-lockfile
 
+      - name: Initialize the Windows SDK and report installed .NET versions
+        if: steps.release.outputs.build == 'true'
+        timeout-minutes: 3
+        run: dotnet --info
+
       - name: Resolve release version
         if: steps.release.outputs.build == 'true'
         id: version

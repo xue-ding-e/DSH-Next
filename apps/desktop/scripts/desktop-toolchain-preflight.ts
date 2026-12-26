@@ -87,15 +87,29 @@ async function probeWindowsInstallerToolchain(environment: NodeJS.ProcessEnv): P
   return failures
 }
 
+// The first CLI invocation on a fresh Windows account may initialize the SDK before reporting its version.
+const SDK_STARTUP_TIMEOUT_MS = 120_000
+
 async function probeWindowsCuaSdk(environment: NodeJS.ProcessEnv): Promise<DesktopToolchainProbeFailure[]> {
   const tool = 'dotnet'
+  const env = {
+    ...scrubWindowsSigningEnvironment(environment),
+    DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true',
+    DOTNET_NOLOGO: 'true',
+  }
   try {
-    const { stdout } = await run(tool, ['--version'], { env: scrubWindowsSigningEnvironment(environment), windowsHide: true, timeout: 20_000 })
+    const { stdout } = await run(tool, ['--version'], { env, windowsHide: true, timeout: SDK_STARTUP_TIMEOUT_MS })
     const major = /^([0-9]+)\./u.exec(stdout.trim())?.[1]
     if (major !== undefined && Number(major) >= 10) return []
     return [{ tool, detail: 'Windows Computer Use packaging requires .NET SDK 10 or later on PATH' }]
   } catch (error) {
-    return [{ tool, detail: `Windows Computer Use packaging requires the .NET SDK on PATH: ${error instanceof Error ? error.message : String(error)}` }]
+    if (error instanceof Error && 'killed' in error && error.killed === true) {
+      return [{ tool, detail: `dotnet --version did not finish within ${SDK_STARTUP_TIMEOUT_MS} ms. Check SDK initialization.` }]
+    }
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      return [{ tool, detail: 'dotnet was not found on PATH. Install .NET SDK 10 or later.' }]
+    }
+    return [{ tool, detail: `Cannot determine the selected .NET SDK version: ${error instanceof Error ? error.message : String(error)}` }]
   }
 }
 
