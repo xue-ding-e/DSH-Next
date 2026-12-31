@@ -119,11 +119,15 @@ kind: "package-reference"
 
 ### 渲染 agent 输出
 
+`MarkdownText` 开启 `inlineMentions` 后，在流式输出和最终渲染时，将链接外的正文和尚未匹配其他操作的行内代码交给 `MarkdownDelegate.renderInline`。返回 `undefined` 会保留原有渲染。替换渲染函数时，已缓存的块也会更新。设置 `ReferenceChip.menuOpen` 可向辅助技术标明菜单触发按钮及其展开状态。
+
 纯 Markdown 工具 `formatQuoteText` 规范化 CRLF 和 CR 换行符，再为每行添加 `> ` 前缀。
 
 `MarkdownDelegateProvider` 挂载期间可通过可选的 `selectionRef` 提供 `readText(source, range)`。传入已校验且位于单个文本来源内的 DOM 选区。空选区或超出该来源的选区返回 `null`。读取时还原选中内容的 GFM 和 TeX，保留原始链接和图片地址、代码围栏信息及完整的引用标记。部分选中链接或公式时会包含整个链接或公式。选中的代码保留围栏，单个段落内的短语使用行内 Markdown。读取时跳过非正文控件，不写入剪贴板。
 
 最近的 `MarkdownDelegateProvider` 提供可选的 `openExternalLink` 和 `openFile` 导航回调。嵌套 Provider 替换外层能力，回调变化无需重新构建 Markdown 即可到达已渲染链接。其 `openFile` 使本地 Markdown 链接在落定后可点击。路径支持百分号转义、`#L24` / `#L24-L30` 片段或 `:24` / `:24-30` / `:24:5` 后缀。范围定位到起始行；列号会被移除但不参与定位。有片段时不解析后缀。零、超出安全整数范围的值、倒序范围及不支持的片段只打开文件，不指定行号。文件名中的字面 `?`、`#` 和数字冒号后缀必须百分号编码。含反斜杠且无 URL 协议（盘符不算 URL 协议）的目标，若不含 `/`，或在字母或数字前有反斜杠，即为 Windows 路径。此类路径保留所有反斜杠（包括标点前的反斜杠），仍会解码字符引用，因此 `D:\repo\.github` 不会被读作转义的 `.`。悬停提示使用解码后的路径，并在标签为空时提供可访问名称。回调接收该路径和可选行号；标签与文件图标保留。不传回调时，本地链接仍为文本。查询串、格式错误的转义和控制字符不会传给文件打开器。
+
+同一个 Provider 可以通过 `resolveSessionLink` 解析规范的 `dsh-session:` 目标和精确的原始 Session ID，再通过 `openSessionLink` 打开返回的会话。原始目标会在文件路径分类前交给该解析器，因此只有 owner 确认存在的 Session 才会成为应用内链接。
 
 明确的 `./`、`../`、斜杠或反斜杠开头的路径（包括 UNC），以及 `C:/work/file.ts` 这样的 Windows 盘符路径优先于 URL 解析。其余目标若能被绝对 URL 解析器接受，就保留为 URL：`index.ts:24`、`Makefile:12` 和 `localhost:3000` 均为链接，不补协议，也不预先检查能否打开。文件引用使用 `./index.ts:24`。其他目标视为路径。正文链接禁止 `javascript:`、`vbscript:`、`data:` 和 `blob:`；其余可解析的协议保留原生导航。HTTP(S) 链接保留委托导航和修饰键点击行为。不添加点击后的失败提示。渲染出的外部链接抑制原生链接拖拽，并与本地文件链接按钮一样在多击或存在非折叠文本选区时忽略点击激活，以便顺畅拖选跨越链接的正文。
 

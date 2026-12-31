@@ -1,6 +1,7 @@
 /** Consumer-owned navigation for Markdown links. */
 import { createContext, useContext, useImperativeHandle, useMemo } from 'react'
 import type { HTMLAttributes, ReactNode, RefObject } from 'react'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { rangeToMarkdown } from './range-to-markdown.ts'
 import type { FileDragActions } from '../file-drag-actions.ts'
 import type { ImageLightboxLabels } from '../ImageLightbox.tsx'
@@ -10,6 +11,12 @@ import type { ImageLightboxLabels } from '../ImageLightbox.tsx'
  * @param href - destination URL.
  */
 export type MarkdownExternalLinkHandler = (href: string) => void
+
+/** Resolve a Markdown destination to an existing Session identity. */
+export type MarkdownSessionLinkResolver = (href: string) => SessionId | undefined
+
+/** Open one Session selected by a resolved Markdown destination. */
+export type MarkdownSessionLinkHandler = (sessionId: SessionId) => void
 
 /** Explicit object and viewport coordinates from the element owning a context gesture. */
 export type MarkdownMenuTarget =
@@ -34,6 +41,13 @@ export interface MarkdownDelegateFenceInfo {
 
 /** Navigation capabilities supplied by the nearest Markdown owner. */
 export interface MarkdownDelegate {
+  /**
+   * Decorate prose and unclaimed inline code in documents that opt into mentions.
+   * @param value - Text outside links, with inline-code line breaks normalized.
+   * @param kind - Markdown node that supplied the text.
+   * @returns Inline content, or undefined for the standard rendering.
+   */
+  readonly renderInline?: ((value: string, kind: 'text' | 'inlineCode') => ReactNode) | undefined
   /** Open an object menu without executing its normal activation. */
   readonly getTriggerProps?: ((target: MarkdownMenuTarget) => Pick<HTMLAttributes<HTMLElement>, 'onContextMenu' | 'onKeyDown' | 'tabIndex'>) | undefined
   /**
@@ -48,6 +62,10 @@ export interface MarkdownDelegate {
   } | undefined
   /** Ordinary HTTP(S) activation; absent handlers retain native anchor behavior. */
   readonly openExternalLink?: MarkdownExternalLinkHandler | undefined
+  /** Resolve canonical or owner-recognized raw Session destinations. */
+  readonly resolveSessionLink?: MarkdownSessionLinkResolver | undefined
+  /** Open a Session returned by `resolveSessionLink`. */
+  readonly openSessionLink?: MarkdownSessionLinkHandler | undefined
   /**
    * Open a decoded local destination from settled Markdown; absent handlers leave plain text.
    * @param path - Absolute or workspace-relative file path.
@@ -85,15 +103,19 @@ export interface MarkdownDelegateProviderProps extends MarkdownDelegate {
 export function MarkdownDelegateProvider({
   children,
   selectionRef,
+  renderInline,
   openExternalLink,
+  resolveSessionLink,
+  openSessionLink,
   openFile,
   fileImages,
   getTriggerProps,
   renderCode,
 }: MarkdownDelegateProviderProps): ReactNode {
   useImperativeHandle(selectionRef, () => ({ readText: rangeToMarkdown }), [])
-  const delegate = useMemo(() => ({ openExternalLink, openFile, fileImages, getTriggerProps, renderCode }),
-    [openExternalLink, openFile, fileImages, getTriggerProps, renderCode])
+  const delegate = useMemo(() => ({
+    renderInline, openExternalLink, resolveSessionLink, openSessionLink, openFile, fileImages, getTriggerProps, renderCode,
+  }), [renderInline, openExternalLink, resolveSessionLink, openSessionLink, openFile, fileImages, getTriggerProps, renderCode])
   return (
     <MarkdownDelegateContext.Provider value={delegate}>
       {children}

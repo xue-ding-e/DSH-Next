@@ -1,0 +1,26 @@
+.trigger {
+  max-width: 100%;
+  vertical-align: baseline;
+}
+
+.summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-sizing: border-box;
+  max-width: min(320px, 100%);
+  padding: 6px 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.name {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.error {
+  color: var(--dsw-alias-state-error-primary);
+}

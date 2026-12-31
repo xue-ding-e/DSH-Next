@@ -9,6 +9,8 @@ import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/cli
 import type { GroupKey } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { decodeSessionReferenceUri, SESSION_REFERENCE_SCHEME } from '@deepseek-ai/dsh-session-reference/uri'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-browser/client'
 import type {} from '@deepseek-ai/dsh-client-input-trigger/client'
@@ -264,6 +266,7 @@ export function apply(ctx: Context): void {
         'conversation.chat.flow': { kind: 'single', scope: 'session', inject: CHAT_FLOW_INJECT },
         'conversation.chat.text-interaction': { kind: 'keyed', scope: 'session' },
         'conversation.chat.markdown.fence': { kind: 'hoc', scope: 'session' },
+        'conversation.chat.markdown.mentions': { kind: 'hoc', scope: 'session' },
         'conversation.chat.aside': { kind: 'single', scope: 'session' },
       },
       store: chatStore,
@@ -296,6 +299,18 @@ export function apply(ctx: Context): void {
               window.open(url, '_blank', 'noopener,noreferrer')
             }
           },
+          resolveSessionLink: (href) => {
+            let target: SessionId
+            try {
+              target = href.startsWith(SESSION_REFERENCE_SCHEME)
+                ? decodeSessionReferenceUri(href)
+                : brandString<SessionId>(href)
+            } catch (_error: unknown) {
+              return undefined
+            }
+            return ctx.sessions.list.getSnapshot().byId[target] === undefined ? undefined : target
+          },
+          openSessionLink: (target) => { ctx.uiWorkspace.openSession(target) },
           loadOlder: () => { void session.loadOlder({ deferConsumption: true }) },
           consumeOlder: () => session.consumeOlder(),
           loadThrough: seq => session.loadThrough(seq),

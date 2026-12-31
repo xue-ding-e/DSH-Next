@@ -1,0 +1,5 @@
+- menu:
+  - text: /review-patch Review the current patch for regressions.
+  - separator
+  - menuitem "Add to message"
+  - menuitem "View skill file"

@@ -31,6 +31,13 @@ Type `/` in the composer and pick a skill from the suggestions, or type `/name` 
 
 Ordinary-session candidates come from the `skills/list` Remote; the host serves every user-invocable skill, and a `modelInvocable: false` entry (a `disable-model-invocation` skill, whose only entry point is this path) wears the user-only marker as a description prefix in the active language. Results filter through the same [text search](../../util/text-search/README.md) as the command group: the skill name matches fuzzily and ties keep the host order. Descriptions do not match, because the `/` menu highlights its first row across all groups and a description hit in an earlier group would take Enter from the skill the user named. A failed `skills/list` call is logged and folded into a silent menu-group drop — the menu shows only pending/ready states.
 
+<a id="skills-in-replies"></a>
+### Skills in replies
+
+Click a skill name in an Assistant reply to read its description and any usage guidance. **View skill file** opens the provider’s `SKILL.md` in the right Sidebar when available. **Add to message** inserts `/name` after the draft selection and returns focus to the composer. You can undo the edit or keep typing. Only sending the message invokes the skill.
+
+The Chat view recognizes standalone `/name` and `$name` in prose or as an entire inline code span, including beside Chinese punctuation. It checks each name against the current Session’s user-invocable catalog. Unknown names, paths, links and fenced examples retain their Markdown rendering. A reference can be a recommendation. The recorded tool row or user invocation shows whether the skill actually loaded.
+
 ### The skill tool row
 
 The `preparing` stage shows only the skill icon and title, with no requested skill name or expansion. The `start` and `result` stages use the recorded arguments and output described below; preparation does not consult the installed catalog.
@@ -105,7 +112,7 @@ These limits define where the reference and the row fall back to generic behavio
 - **Text is the truth** — the reference is plain draft text; a hand-typed identical token is the same reference, and the host gesture boundary judges the sent text, not the menu interaction. Chip visuals derive from the lexicon scan; no occurrence identity, position tracking, or structured reference payload exists on the prompt wire.
 - **A menu opened before the prewarm settles** shows no skill candidates for that keystroke; the next keystroke re-polls the settled cache.
 - **Catalog changes without a forwarded event keep cached catalogs** — an HMR reload after a CLI or hand edit announces no `plugin-manager/changed` event, and adding or removing a `SKILL.md` on disk forwards no event at all, so an open session lists its previous skills until a preset switch, plugin manager operation, or connection reset.
-- **Draft skill highlighting waits for the next catalog fetch** — a preset switch, plugin manager operation, or connection reset empties the session's lexicon, so with the menu closed an existing `/name` in the draft loses its skill highlight until the `/` menu fetches the catalog again; an open menu fetches it immediately.
+- **Catalog availability** — draft highlights and reply actions disappear while the catalog is unavailable. A mounted Chat view and the slash menu share the next fetch. After a failed fetch, opening the slash menu retries discovery.
 
 <a id="dev-note"></a>
 ### Dev Note

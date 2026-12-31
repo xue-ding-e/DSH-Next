@@ -9,6 +9,7 @@ import { Fragment, createElement, useCallback, useMemo, useRef, useState } from 
 import type { Key, ReactNode } from 'react'
 import clsx from 'clsx'
 import type * as Md from 'mdast'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { normalizeUri } from 'micromark-util-sanitize-uri'
 import type { CodeToolbarLabels } from '../CodeToolbar.tsx'
 import { FenceCodeBlock, FenceMathBlock } from './FenceBlocks.tsx'
@@ -16,7 +17,7 @@ import { isExplicitFilePath, parseFileLink } from './file-link.ts'
 import { renderTexToReact } from './katex.tsx'
 import type {} from './math.ts'
 import { LinkIconMedium, classifyLinkPath } from '../LinkIcon.tsx'
-import { useMarkdownDelegate } from './MarkdownDelegate.tsx'
+import { useMarkdownDelegate, type MarkdownDelegate } from './MarkdownDelegate.tsx'
 import { HoverCard } from '../HoverCard.tsx'
 import { DraggableImage } from '../DraggableImage.tsx'
 import { ImageLightbox } from '../ImageLightbox.tsx'
@@ -29,6 +30,17 @@ import {
   type MarkdownNodeMeta,
 } from './range-to-markdown.ts'
 import css from './MarkdownText.module.css'
+
+/** Whether a rendered anchor has an HTTP(S) destination. */
+function isExternalHttpLink(url: string): boolean {
+  try {
+    const protocol = new URL(url).protocol
+    return protocol === 'http:' || protocol === 'https:'
+  } catch (_error) {
+    // Raw Session IDs are owner-resolved links and are not absolute URLs.
+    return false
+  }
+}
 
 /** Copy-button labels forwarded to fence CodeBlocks (this package is cordis-free, so copy arrives via props). */
 export interface MarkdownCodeLabels {
@@ -225,6 +237,10 @@ export interface MarkdownRenderContext {
   readonly inBlockquote?: boolean
   /** Inline-code file mentions; absent wherever no opener vocabulary exists. */
   readonly fileMentions: MarkdownFileMentions | undefined
+  /** Optional owner decoration of plain text and unclaimed inline code. */
+  readonly renderInline?: MarkdownDelegate['renderInline']
+  /** Owner resolver for canonical or exact raw Session destinations. */
+  readonly resolveSessionLink?: ((href: string) => SessionId | undefined) | undefined
   /** Local-path image vocabulary; absent wherever no rewriting owner exists. */
   readonly pathImages: MarkdownPathImages | undefined
   /** Raw HTML renders nothing instead of literal text. */
@@ -310,8 +326,10 @@ function renderChildren(
 
 function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderContext): ReactNode {
   switch (node.type) {
-    case 'text':
-      return node.value
+    case 'text': {
+      const content = context.inLink ? undefined : context.renderInline?.(node.value, node.type)
+      return content === undefined ? node.value : <Fragment key={key}>{content}</Fragment>
+    }
     case 'paragraph':
       return <p key={key}>{renderChildren(node.children, context)}</p>
     case 'heading':
@@ -346,7 +364,7 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       // path, and query render unchanged.
       const href = inlineCodeHttpUrl(value)
       if (href !== undefined) {
-        return <code key={key}>{renderSafeLink(href, [value], 'link', true, href, context.textInteractionSource === true)}</code>
+        return <code key={key}>{renderSafeLink(href, [value], 'link', true, href, context.textInteractionSource === true, context)}</code>
       }
       // A token the owner's file-mention vocabulary recognizes opens that
       // file; the resolver, not this renderer, decides what names a file.
@@ -359,7 +377,8 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
           </code>
         )
       }
-      return <code key={key}>{value}</code>
+      const content = context.inLink ? undefined : context.renderInline?.(value, node.type)
+      return content === undefined ? <code key={key}>{value}</code> : <Fragment key={key}>{content}</Fragment>
     }
     case 'html':
       // No HTML parser enters the pipeline: raw HTML is literal text, or nothing where the owner omits it.
@@ -381,6 +400,7 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       return renderAnchor(
         node.url, renderChildren(node.children, { ...context, inLink: true }), key,
         !anchorWrapsOnlyImages(node.children), context.streaming, context.textInteractionSource === true,
+        context,
       )
     case 'linkReference':
       return renderLinkReference(node, key, context)
@@ -666,26 +686,33 @@ function renderSafeLink(
   glyph: boolean,
   authoredUrl: string,
   textInteractionSource: boolean,
+  context?: MarkdownRenderContext,
 ): ReactNode {
   const safeHref = sanitizeUrl(href)
   if (safeHref === '') return <Fragment key={key}>{children}</Fragment>
+  const sessionId = context?.resolveSessionLink?.(safeHref)
   return (
-    <MarkdownAnchor key={key} href={safeHref} authoredUrl={authoredUrl} glyph={glyph} textInteractionSource={textInteractionSource}>
+    <MarkdownAnchor key={key} href={safeHref} authoredUrl={authoredUrl} glyph={glyph} textInteractionSource={textInteractionSource}
+      sessionId={sessionId}>
       {children}
     </MarkdownAnchor>
   )
 }
 
-function MarkdownAnchor({ href, authoredUrl, glyph, textInteractionSource, children }: {
+function MarkdownAnchor({ href, authoredUrl, glyph, textInteractionSource, sessionId, children }: {
   readonly href: string
   readonly authoredUrl: string
   readonly glyph: boolean
   readonly textInteractionSource: boolean
+  readonly sessionId?: SessionId | undefined
   readonly children: ReactNode[]
 }): ReactNode {
-  const { openExternalLink, getTriggerProps } = useMarkdownDelegate()
-  const external = ['http:', 'https:'].includes(new URL(href).protocol)
-  const open = external ? openExternalLink : undefined
+  const { openExternalLink, resolveSessionLink, openSessionLink, getTriggerProps } = useMarkdownDelegate()
+  const target = sessionId ?? resolveSessionLink?.(href)
+  const external = isExternalHttpLink(href)
+  const activate = target !== undefined && openSessionLink !== undefined
+    ? () => { openSessionLink(target) }
+    : external && openExternalLink !== undefined ? () => { openExternalLink(href) } : undefined
   const linkMeta = useMemo((): MarkdownNodeMeta => ({ kind: 'link', url: authoredUrl }), [authoredUrl])
   const anchorRef = useMarkdownNodeRef(linkMeta)
   const preventLinkDrag = textInteractionSource && glyph
@@ -707,9 +734,9 @@ function MarkdownAnchor({ href, authoredUrl, glyph, textInteractionSource, child
           event.preventDefault()
           return
         }
-        if (open === undefined || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+        if (activate === undefined || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
         event.preventDefault()
-        open(href)
+        activate()
       }}
     >
       {glyph && <LinkIconMedium kind="url" href={href} className={css.linkIcon} />}
@@ -726,7 +753,18 @@ function renderAnchor(
   glyph = true,
   streaming = false,
   textInteractionSource = false,
+  context?: MarkdownRenderContext,
 ): ReactNode {
+  const normalized = normalizeUri(url)
+  const sessionId = context?.resolveSessionLink?.(normalized)
+  if (sessionId !== undefined) {
+    return (
+      <MarkdownAnchor key={key} href={normalized} authoredUrl={url} glyph={glyph}
+        textInteractionSource={textInteractionSource} sessionId={sessionId}>
+        {children}
+      </MarkdownAnchor>
+    )
+  }
   const file = parseFileLink(url)
   if (file !== undefined) {
     if (streaming) return <Fragment key={key}>{children}</Fragment>
@@ -736,7 +774,7 @@ function renderAnchor(
       </MarkdownFileLink>
     )
   }
-  return renderSafeLink(normalizeUri(url), children, key, glyph, url, textInteractionSource)
+  return renderSafeLink(normalized, children, key, glyph, url, textInteractionSource, context)
 }
 
 function MarkdownFileLink({ file, destination, glyph, textInteractionSource, children }: {
@@ -881,6 +919,7 @@ function renderLinkReference(
   return renderAnchor(
     definition.url, rendered, key, !anchorWrapsOnlyImages(node.children),
     context.streaming, context.textInteractionSource === true,
+    context,
   )
 }
 

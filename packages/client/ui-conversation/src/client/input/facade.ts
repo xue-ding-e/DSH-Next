@@ -430,6 +430,17 @@ export class SessionInputShell implements SessionInput {
   }
 
   /** @inheritdoc */
+  addTextReference(token: string): boolean {
+    if (!this.canInsertReferences() || this.snapshot.phase !== 'plain') return false
+    const at = this.caretSpan().end
+    const text = this.projection.detectText
+    const prefix = /\S/u.test(text.charAt(at - 1)) ? ' ' : ''
+    // Reuse a following space so the caret lands after the separator.
+    const end = text.charAt(at) === ' ' ? at + 1 : at
+    return this.draftEditor.insertAsyncText({ start: at, end }, `${prefix}${token} `)
+  }
+
+  /** @inheritdoc */
   canInsertReferences(): boolean {
     return !this.disposed && this.recall === undefined && !frozen(this.snapshot.phase) && this.sessionAcceptsInsertion()
   }

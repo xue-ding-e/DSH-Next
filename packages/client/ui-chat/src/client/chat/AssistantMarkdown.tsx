@@ -88,6 +88,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
             key={i}
             text={block.text}
             streaming={streaming}
+            inlineMentions
             labels={labels}
             fileMentions={mentions}
             pathImages={pathImages}

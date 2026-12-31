@@ -1,0 +1,7 @@
+- paragraph:
+  - text: Try
+  - strong:
+    - button "/review-patch"
+  - text: to review your changes. For a manual check, use
+  - button "/manual-review"
+  - text: .

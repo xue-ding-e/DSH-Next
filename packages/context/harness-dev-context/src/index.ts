@@ -51,7 +51,9 @@ const WEB_SURFACE_GUIDANCE = 'When the user refers to "this page", "this GUI", o
   + 'The apps/web Vite entry builds the shell but is not a standalone application because only dsh web injects window.__DSH_BOOT__. '
   + 'Do not start a replacement server unless the user asks; if one is needed, use a managed background job and verify its exact URL.'
 
-const WEB_SURFACE_PROMPT = `You are interacting with the user through the DeepSeek Harness Web GUI whose URL the runtime context names. ${WEB_SURFACE_GUIDANCE}`
+const WEB_SURFACE_PROMPT = 'You are interacting with the user through the DeepSeek Harness Web GUI whose URL the runtime context names. '
+  + 'Use relevant skills for questions as well as actions. When a skill informs your answer or you recommend it, cite its exact name as `/name` unless the user requested a specific output format. Distinguish recommendations from skills you actually used. '
+  + WEB_SURFACE_GUIDANCE
 
 /**
  * Fixed text around the value in each paragraph that embedded it, frozen as

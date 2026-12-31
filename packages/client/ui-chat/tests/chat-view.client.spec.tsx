@@ -520,6 +520,7 @@ function makeHarness(
     opts: Parameters<FlowRenderer>[2] & { entryKey?: string; children?: React.ReactNode },
   ) => {
     if (key === 'conversation.chat.text-interaction') return null
+    if (key === 'conversation.chat.markdown.mentions') return opts.children
     if (key === 'conversation.chat.aside') {
       asideRenders.count += 1
       return <span data-chat-aside-probe="" />
@@ -596,6 +597,8 @@ function makeHarness(
     completeViewRequest: () => {},
     openFile,
     openExternalLink: vi.fn(),
+    resolveSessionLink: () => undefined,
+    openSessionLink: vi.fn(),
     loadOlder,
     consumeOlder,
     loadThrough,

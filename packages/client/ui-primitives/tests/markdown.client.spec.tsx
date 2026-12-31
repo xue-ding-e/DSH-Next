@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { encodeSessionReferenceUri } from '@deepseek-ai/dsh-session-reference/uri'
 import { JsonBlock, MarkdownText } from './markdown-test-components.tsx'
 import { LinkIconMedium, MarkdownDelegateProvider } from '../src/client/index.ts'
 import { cjkFriendlyStrong } from '../src/client/markdown/cjkFriendlyStrong.ts'
@@ -8,6 +10,48 @@ import { cjkFriendlyStrong } from '../src/client/markdown/cjkFriendlyStrong.ts'
 afterEach(cleanup)
 
 describe('MarkdownText', () => {
+  it('offers only opted-in prose and unclaimed inline code to the nearest inline renderer', () => {
+    const decorate = vi.fn((text: string, kind: 'text' | 'inlineCode') =>
+      text === 'mark' ? <button type="button">{kind}</button> : undefined)
+    const source = [
+      '**mark** and `mark` and `plain` and `known.ts`.',
+      '[mark](https://example.org) and [`mark`][target] and `https://example.org`.',
+      '[target]: https://example.org',
+      '```\nmark\n```',
+    ].join('\n\n')
+    const content = (enabled: boolean) => <MarkdownDelegateProvider renderInline={decorate}>
+      <MarkdownText text={source} inlineMentions={enabled} textInteractionSource
+        fileMentions={{ resolve: value => value !== 'known.ts' ? undefined : {
+          title: value, label: 'Open known file', open: vi.fn(),
+        } }} />
+    </MarkdownDelegateProvider>
+    const view = render(content(false))
+    expect(decorate).not.toHaveBeenCalled()
+    view.rerender(content(true))
+    expect(screen.getByRole('button', { name: 'text' }).closest('[data-text-interaction-source] strong')).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'inlineCode' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Open known file' })).toBeTruthy()
+    expect(screen.getByText('plain').tagName).toBe('CODE')
+    expect(decorate.mock.calls.filter(([value]) => value === 'mark')).toEqual([['mark', 'text'], ['mark', 'inlineCode']])
+    expect(decorate).not.toHaveBeenCalledWith('known.ts', 'inlineCode')
+    expect(decorate).not.toHaveBeenCalledWith('https://example.org', 'inlineCode')
+    expect(view.container.querySelector('a button, pre button')).toBeNull()
+  })
+
+  it('updates mentions in frozen stream blocks, the tail and the settled reply when the delegate changes', () => {
+    const message = (label: string, streaming = true) => (
+      <MarkdownDelegateProvider renderInline={text => text === 'token' ? <b>{label}</b> : undefined}>
+        <MarkdownText inlineMentions streaming={streaming} text={'token\n\nsecond\n\nthird\n\n`token`'} />
+      </MarkdownDelegateProvider>
+    )
+    const view = render(message('before'))
+    expect(screen.getAllByText('before')).toHaveLength(2)
+    view.rerender(message('after'))
+    expect(screen.getAllByText('after')).toHaveLength(2)
+    view.rerender(message('settled', false))
+    expect(screen.getAllByText('settled')).toHaveLength(2)
+  })
+
   it('renders CommonMark and GFM elements as semantic DOM', () => {
     const markdown = [
       '# Heading',
@@ -404,6 +448,28 @@ describe('MarkdownText', () => {
     expect(screen.getByText('file diagram')).toBeTruthy()
     expect(screen.getByText('script diagram')).toBeTruthy()
     expect(screen.getByText('mail diagram')).toBeTruthy()
+  })
+
+  it('delegates canonical and exact raw Session links while leaving other relative links inert', () => {
+    const target = SessionId('session-target')
+    const canonical = encodeSessionReferenceUri(target)
+    const openSession = vi.fn()
+    const resolveSessionLink = vi.fn((href: string) => href === target || href === canonical ? target : undefined)
+    const { container } = render(
+      <MarkdownDelegateProvider resolveSessionLink={resolveSessionLink} openSessionLink={openSession}>
+        <MarkdownText text={`[canonical](${canonical}) [raw](${target}) [relative](/settings)`} />
+      </MarkdownDelegateProvider>,
+    )
+
+    const links = [...container.querySelectorAll<HTMLAnchorElement>('a')]
+    expect(links.map(link => link.textContent)).toEqual(['canonical', 'raw'])
+    expect(links.every(link => link.getAttribute('target') === null)).toBe(true)
+    fireEvent.click(links[0]!)
+    fireEvent.click(links[1]!)
+    expect(openSession).toHaveBeenNthCalledWith(1, target)
+    expect(openSession).toHaveBeenNthCalledWith(2, target)
+    expect(resolveSessionLink).toHaveBeenCalledWith(canonical)
+    expect(resolveSessionLink).toHaveBeenCalledWith(target)
   })
 
   it('leads a known site link with its own mark and an unknown host with the globe', () => {

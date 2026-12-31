@@ -22,6 +22,7 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { SkillRow } from './SkillRow.tsx'
+import { AssistantSkillMentions, type AssistantSkillsInjected } from './AssistantSkillMentions.tsx'
 import { SkillReference, type SkillReferenceInjected } from './SkillReference.tsx'
 import { skillReferenceRule } from './user-text-rules.ts'
 export type {} from './user-text-rules.ts'
@@ -36,7 +37,7 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
-    /** The dedicated skill tool row's copy. */
+    /** Skill references and tool rows. */
     skill: SkillKey
   }
 }
@@ -53,7 +54,7 @@ interface CatalogFetch {
 export const inject = ['inputTriggers', 'sessions', 'slots', 'locale', 'remote', 'remote:skills', 'sidebarRight', 'uiConversation']
 
 /**
- * Client plugin body: register the '/' source, dictionaries, and keyed tool row.
+ * Register the '/' source, message references, dictionaries, and keyed tool row.
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
@@ -218,6 +219,38 @@ export function apply(ctx: ClientContext): void {
       },
     }),
   }, SkillReference))
+
+  ctx.inject(['conversation'], (scope) => {
+    scope.slots.inject('conversation.chat.markdown.mentions', () => scope.slots.register({
+      name: 'conversation.chat.markdown.mentions',
+      id: '@deepseek-ai/dsh-client-ui-skill',
+      locale: NS,
+      inject: (sessionId): AssistantSkillsInjected => {
+        const binding = sessions.binding(sessionId)
+        const active = () => binding !== undefined && sessions.binding(sessionId) === binding
+          && sessions.subagentAddress(sessionId) === undefined
+        const catalog = () => active() ? fetches.get(sessionId)?.settled : undefined
+        return {
+          hooks: {
+            skillCatalog: {
+              getSnapshot: catalog,
+              subscribe: listener => source.subscribeLexicon({ sessionId }, listener),
+            },
+            composerBlock: scope.conversation.blocks.storeFor(sessionId),
+          },
+          warmCatalog: () => { if (active()) source.warm({ sessionId }) },
+          previewSkill: skill => catalog()?.includes(skill) === true && source.openReference({ sessionId }, { ref: `/${skill.name}` }),
+          insertSkill: (skill) => {
+            if (binding === undefined || !catalog()?.includes(skill)) return false
+            const input = scope.conversation.input.for(binding.ctx)
+            if (!input.addTextReference(`/${skill.name}`)) return false
+            input.focus()
+            return true
+          },
+        }
+      },
+    }, AssistantSkillMentions))
+  })
 
   const inputTriggers = ctx.get('inputTriggers') as InputTriggerServiceContract
   // A preset decides which skill providers an agent reads, so a switched

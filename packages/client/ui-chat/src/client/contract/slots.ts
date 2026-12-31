@@ -373,6 +373,10 @@ export interface ChatViewInjected {
   }
   /** Open one HTTP(S) message link at the selected destination, using an external tab if Sidebar Browser is unavailable. */
   openExternalLink: (url: string) => void
+  /** Resolve a canonical or exact raw Markdown destination to a listed Session. */
+  resolveSessionLink: (href: string) => SessionId | undefined
+  /** Open the Session returned by `resolveSessionLink`. */
+  openSessionLink: (sessionId: SessionId) => void
   openFile: (path: string, options?: OpenFileOptions) => Promise<void>
   /** Prepare one older page without publishing it. */
   loadOlder: () => void
@@ -419,7 +423,8 @@ export type ChatFlowSlotProps =
 /** Full Chat view props. */
 export type ChatViewSlotProps =
   PropsRuntime<'conversation.view'>
-  & PropsRenderSlots<'conversation.chat.flow' | 'conversation.chat.text-interaction' | 'conversation.chat.markdown.fence' | 'conversation.chat.aside'>
+  & PropsRenderSlots<'conversation.chat.flow' | 'conversation.chat.text-interaction' | 'conversation.chat.markdown.fence'
+    | 'conversation.chat.markdown.mentions' | 'conversation.chat.aside'>
   & PropsStore<ChatStore>
   & InjectFace<ChatViewInjected>
   & PropsLocale<'chat'>
@@ -460,6 +465,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
     'conversation.chat.text-interaction': { kind: 'keyed'; scope: 'session'; owner: TextInteractionSurface }
     /** Language-keyed layers around one Markdown fence in the Chat flow; the content is the plain code block. */
     'conversation.chat.markdown.fence': { kind: 'hoc'; scope: 'session'; owner: MarkdownDelegateFenceInfo }
+    /** Session-level mention providers for Assistant reply Markdown. Layers preserve the enclosing navigation delegate. */
+    'conversation.chat.markdown.mentions': { kind: 'hoc'; scope: 'session' }
     /**
      * One Session-level occupant beside the transcript, such as a summary
      * panel. Every Chat View occurrence renders it in a zero-height layer at

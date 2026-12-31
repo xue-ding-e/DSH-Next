@@ -66,7 +66,7 @@ const MOTION_TAIL_MS = 800
  */
 export function ChatView({
   useSession, useChat, useConversation, renderSlot,
-  sessionId, openFile, openExternalLink, resolveFilePath, useContextMenu,
+  sessionId, openFile, openExternalLink, resolveSessionLink, openSessionLink, resolveFilePath, useContextMenu,
   loadOlder, consumeOlder, loadThrough, loadImage, inspectCall, inspectRequest, chatScroll, forkAt, editUserMessage,
   usePresentation, useProjection, useInteractionIds, dispatchInteraction, t, fileDrag,
 }: ChatViewSlotProps) {
@@ -247,6 +247,61 @@ export function ChatView({
   const textInteraction = useTextInteraction(scroll.columnRef, interactionSurfaceRef, dispatchInteraction, interactionIds)
   const flowContext = useMemo<ChatFlowHookContext>(() => ({ motion: scroll.motion }), [scroll.motion])
 
+  // Paging and fold motion address the flow slot directly beneath the column.
+  const transcript = (
+    <div className={css.root} data-chat-following-tail={scroll.followingTail ? '' : undefined}>
+      <div ref={listRef} className={css.scroll} tabIndex={-1}>
+        <div ref={scroll.columnRef} className={css.column} data-chat-flow=""
+          data-chat-motion={deferCompletedTurns && scroll.initialized
+            && (running || motionTail || pendingInputs.length > 0) ? '' : undefined}>
+          {openState === 'loading' && <div className={css.hint}>{t('chat.loadingHistory')}</div>}
+          {openState === 'error' && openError !== null && (
+            <div className={css.openError}>
+              {t('chat.loadError', { message: openError.message, code: openError.code })}
+            </div>
+          )}
+          {!inheritedFolded && (hasMore || historyWasPartial) && (
+            <div className={css.older} ref={scroll.historyEdgeRef} data-chat-history={historyLoadStatus}>
+              <button type="button" disabled={!hasMore}
+                onClick={scroll.loadEarlier}>
+                {([
+                  ['more', t('chat.loadOlder')],
+                  ['loading', t('chat.loadingOlder')],
+                  ['processing', t('chat.processingOlder')],
+                  ['error', t('chat.retryOlder')],
+                  ['start', t('chat.historyStart')],
+                ] as const).map(([state, label]) => {
+                  const current = !hasMore ? 'start' : loadingOlder ? 'loading'
+                    : historyLoadStatus === 'error' ? 'error'
+                      : scroll.historyInputHeld ? 'more'
+                        : scroll.historyProcessing ? 'processing' : 'more'
+                  return <span key={state} aria-hidden={state !== current}
+                    className={state === current ? undefined : css.historyHidden}>{label}</span>
+                })}
+              </button>
+            </div>
+          )}
+          {renderSlot('conversation.chat.flow', {
+            entries, pendingInputs, lastInputTurn, deferCollapse,
+            cwd, openFile: requestOpenFile, inspectCall, inspectRequest, forkAt, editUserMessage, loadImage,
+          }, { hookContext: flowContext })}
+          <div ref={interactionSurfaceRef} className={css.textInteraction} data-text-interaction-surface=""
+            aria-hidden={textInteraction.active === null}>
+            {textInteraction.active !== null && renderSlot('conversation.chat.text-interaction', {
+              trigger: textInteraction.active.trigger, readText: textInteraction.readText,
+              dismiss: textInteraction.dismiss, clearSelection: textInteraction.clearSelection,
+            }, { entryKey: textInteraction.active.id })}
+          </div>
+          {/* No pending placeholders: questions (ui-user-questions) and approvals
+              (ApprovalPanel) both take over the composer, so a flow card would
+              double-render the same wait. */}
+        </div>
+        {/* Fold room is reclaimed by viewport scroll, content-growth, and display-mode policies. */}
+        <div className={css.turnSpacer} data-chat-turn-spacer aria-hidden="true" />
+      </div>
+    </div>
+  )
+
   return (
     <div className={css.frame}>
       {scroll.initialized && (
@@ -260,66 +315,18 @@ export function ChatView({
         />
       )}
       <ChatAside renderSlot={renderSlot} />
-      <div className={css.root} data-chat-following-tail={scroll.followingTail ? '' : undefined}>
-        <div ref={listRef} className={css.scroll} tabIndex={-1}>
-          <div ref={scroll.columnRef} className={css.column} data-chat-flow=""
-            data-chat-motion={deferCompletedTurns && scroll.initialized
-              && (running || motionTail || pendingInputs.length > 0) ? '' : undefined}>
-            {openState === 'loading' && <div className={css.hint}>{t('chat.loadingHistory')}</div>}
-            {openState === 'error' && openError !== null && (
-              <div className={css.openError}>
-                {t('chat.loadError', { message: openError.message, code: openError.code })}
-              </div>
-            )}
-            {!inheritedFolded && (hasMore || historyWasPartial) && (
-              <div className={css.older} ref={scroll.historyEdgeRef} data-chat-history={historyLoadStatus}>
-                <button type="button" disabled={!hasMore}
-                  onClick={scroll.loadEarlier}>
-                  {([
-                    ['more', t('chat.loadOlder')],
-                    ['loading', t('chat.loadingOlder')],
-                    ['processing', t('chat.processingOlder')],
-                    ['error', t('chat.retryOlder')],
-                    ['start', t('chat.historyStart')],
-                  ] as const).map(([state, label]) => {
-                    const current = !hasMore ? 'start' : loadingOlder ? 'loading'
-                      : historyLoadStatus === 'error' ? 'error'
-                        : scroll.historyInputHeld ? 'more'
-                          : scroll.historyProcessing ? 'processing' : 'more'
-                    return <span key={state} aria-hidden={state !== current}
-                      className={state === current ? undefined : css.historyHidden}>{label}</span>
-                  })}
-                </button>
-              </div>
-            )}
-            <MarkdownDelegateProvider
-              selectionRef={textInteraction.selectionRef}
-              getTriggerProps={getMarkdownTriggerProps}
-              openFile={requestOpenFile}
-              openExternalLink={openExternalLink}
-              fileImages={fileImages}
-              renderCode={renderCode}
-            >
-              {renderSlot('conversation.chat.flow', {
-                entries, pendingInputs, lastInputTurn, deferCollapse,
-                cwd, openFile: requestOpenFile, inspectCall, inspectRequest, forkAt, editUserMessage, loadImage,
-              }, { hookContext: flowContext })}
-            </MarkdownDelegateProvider>
-            <div ref={interactionSurfaceRef} className={css.textInteraction} data-text-interaction-surface=""
-              aria-hidden={textInteraction.active === null}>
-              {textInteraction.active !== null && renderSlot('conversation.chat.text-interaction', {
-                trigger: textInteraction.active.trigger, readText: textInteraction.readText,
-                dismiss: textInteraction.dismiss, clearSelection: textInteraction.clearSelection,
-              }, { entryKey: textInteraction.active.id })}
-            </div>
-            {/* No pending placeholders: questions (ui-user-questions) and approvals
-                (ApprovalPanel) both take over the composer, so a flow card would
-                double-render the same wait. */}
-          </div>
-          {/* Fold room is reclaimed by viewport scroll, content-growth, and display-mode policies. */}
-          <div className={css.turnSpacer} data-chat-turn-spacer aria-hidden="true" />
-        </div>
-      </div>
+      <MarkdownDelegateProvider
+        selectionRef={textInteraction.selectionRef}
+        getTriggerProps={getMarkdownTriggerProps}
+        openFile={requestOpenFile}
+        openExternalLink={openExternalLink}
+        resolveSessionLink={resolveSessionLink}
+        openSessionLink={openSessionLink}
+        fileImages={fileImages}
+        renderCode={renderCode}
+      >
+        {renderSlot('conversation.chat.markdown.mentions', {}, { children: transcript })}
+      </MarkdownDelegateProvider>
       {!scroll.followingTail && (
         <div className={css.toBottomSlot}>
           <button

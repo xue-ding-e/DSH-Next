@@ -33,6 +33,9 @@
       "path": "../ui-renderer"
     },
     {
+      "path": "../ui-chat/tsconfig.client.json"
+    },
+    {
       "path": "../ui-conversation/tsconfig.client.json"
     },
     {

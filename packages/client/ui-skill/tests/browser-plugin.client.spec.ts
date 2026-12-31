@@ -26,6 +26,7 @@ import type { InjectParams } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
 import type { ClientSessionContext, InputTriggerSource } from '@deepseek-ai/dsh-client-input-trigger/client'
 import { apply, inject } from '../src/client/index.ts'
+import { AssistantSkillMentions, type AssistantSkillsInjected } from '../src/client/AssistantSkillMentions.tsx'
 import { SkillRow as SkillToolRow } from '../src/client/SkillRow.tsx'
 import { SkillReference, type SkillReferenceInjected } from '../src/client/SkillReference.tsx'
 import { UserTextRegistry } from '../../ui-conversation/src/client/conversation/user-text-registry.ts'
@@ -52,6 +53,7 @@ function providePresentation(ctx: Context): PresentationCapture {
     children: {
       'tool.call.toolview': { kind: 'keyed', scope: 'session' },
       'conversation.user.text.node': { kind: 'keyed', scope: 'session', inline: true },
+      'conversation.chat.markdown.mentions': { kind: 'hoc', scope: 'session' },
     },
   } as never, () => null)
   const capture: PresentationCapture = {
@@ -75,6 +77,12 @@ async function bench(list: ListFn, addressed?: SessionId, opening: Pick<SessionF
   const ctx = new Context()
   const openResource = vi.fn()
   ctx.provide('sidebarRight', { openResource })
+  const input = { addTextReference: vi.fn(() => true), focus: vi.fn() }
+  const resolveInput = vi.fn(() => input)
+  ctx.provide('conversation', {
+    input: { for: resolveInput },
+    blocks: { storeFor: () => ({ getSnapshot: () => undefined, subscribe: () => () => {} }) },
+  } as never)
   let captured: InputTriggerSource | undefined
   ctx.provide('inputTriggers', { registerSource: (src: InputTriggerSource) => { captured = src; return () => {} } })
   const sessions = new TestSessions(async (action) => { await action() }, ctx)
@@ -94,7 +102,7 @@ async function bench(list: ListFn, addressed?: SessionId, opening: Pick<SessionF
   const fiber = ctx.plugin({ inject: [...inject], apply })
   onTestFinished(async () => { await fiber.dispose() })
   await fiber.await()
-  return { ctx, source: captured!, remote, fiber, openResource, sessions, presentation }
+  return { ctx, source: captured!, remote, fiber, openResource, sessions, presentation, input, resolveInput }
 }
 
 const CATALOG: SkillRow[] = [
@@ -152,6 +160,10 @@ describe('apply', () => {
           'row.instructions': '说明',
           'row.inspect': '查看',
           'menu.userOnly': '仅用户',
+          'mention.insert': '添加到输入框',
+          'mention.preview': '查看技能文件',
+          'mention.disabled': '当前无法编辑草稿',
+          'mention.failed': '无法使用此技能。请重新打开技能菜单再试。',
         },
         en: {
           'row.title': 'Skill',
@@ -162,6 +174,10 @@ describe('apply', () => {
           'row.instructions': 'Instructions',
           'row.inspect': 'Inspect',
           'menu.userOnly': 'user-only',
+          'mention.insert': 'Add to message',
+          'mention.preview': 'View skill file',
+          'mention.disabled': 'This draft can’t be edited right now',
+          'mention.failed': 'This skill is unavailable. Reopen the skill menu and try again.',
         },
         ja: {
           'row.title': 'スキル',
@@ -172,6 +188,10 @@ describe('apply', () => {
           'row.instructions': '手順',
           'row.inspect': '検査',
           'menu.userOnly': 'ユーザー専用',
+          'mention.insert': '入力欄に追加',
+          'mention.preview': 'スキルファイルを表示',
+          'mention.disabled': '今は下書きを編集できません',
+          'mention.failed': 'このスキルは利用できません。スキルメニューを開き直してください。',
         },
       },
     }])
@@ -497,6 +517,51 @@ describe('reference preview', () => {
     { name: 'review', description: 'Review', path: '/skills/review/SKILL.md' },
     { name: 'virtual', description: 'Virtual' },
   ]
+
+  it('shares the warmed catalog with reply actions and rejects stale selections after invalidation or release', async () => {
+    const { list, payloads } = countingList(rows)
+    const b = await bench(list, sid('child'))
+    const key = 'conversation.chat.markdown.mentions'
+    const entry = b.presentation.slots.entries(key)[0]
+    expect(entry?.component).toBe(AssistantSkillMentions)
+    if (entry?.inject === undefined) throw new Error('Assistant skill mentions missing')
+    const injectMentions = entry.inject as typeof entry.inject & ((sessionId: SessionId) => AssistantSkillsInjected)
+    const child = injectMentions(sid('child'))
+    child.warmCatalog()
+    expect(child.hooks.skillCatalog.getSnapshot()).toBeUndefined()
+    const first = injectMentions(sid('first'))
+    const listener = vi.fn()
+    const off = first.hooks.skillCatalog.subscribe(listener)
+    first.warmCatalog()
+    await b.source.candidates(proj('first'), req(''))
+    expect(payloads).toEqual([{ sessionId: 'first' }])
+    expect(listener).toHaveBeenCalledOnce()
+    const skill = first.hooks.skillCatalog.getSnapshot()![0]!
+    expect(first.previewSkill(skill)).toBe(true)
+    expect(b.openResource).toHaveBeenCalledWith('dsh-resource://file/session/first//skills/review/SKILL.md')
+    expect(first.insertSkill(skill)).toBe(true)
+    expect(b.resolveInput).toHaveBeenCalledWith(b.sessions.binding(sid('first'))!.ctx)
+    expect(b.input.addTextReference).toHaveBeenCalledWith('/review')
+    b.input.addTextReference.mockReturnValueOnce(false)
+    expect(first.insertSkill(skill)).toBe(false)
+    expect(b.input.focus).toHaveBeenCalledOnce()
+    b.remote.emit('agent-preset/selected', [sid('first'), 'minimal'])
+    expect(listener).toHaveBeenCalledTimes(2)
+    expect(first.hooks.skillCatalog.getSnapshot()).toBeUndefined()
+    expect(first.previewSkill(skill)).toBe(false)
+    expect(first.insertSkill(skill)).toBe(false)
+    off()
+    first.warmCatalog()
+    await b.source.candidates(proj('first'), req(''))
+    expect(listener).toHaveBeenCalledTimes(2)
+    await b.sessions.binding(sid('first'))!.ctx.fiber.dispose()
+    expect(first.insertSkill(skill)).toBe(false)
+    expect(first.previewSkill(skill)).toBe(false)
+    expect(b.input.addTextReference).toHaveBeenCalledTimes(2)
+    expect(b.openResource).toHaveBeenCalledOnce()
+    await b.fiber.dispose()
+    expect(b.presentation.slots.entries(key)).toHaveLength(0)
+  })
 
   it('routes sent skill previews through the reference entry’s own Session and ignores an absent scope', async () => {
     const b = await bench(listOk(rows))

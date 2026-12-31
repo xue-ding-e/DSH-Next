@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { type Session, SessionId, SessionSeq, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { encodeSessionReferenceUri } from '@deepseek-ai/dsh-session-reference/uri'
 import type {} from '@deepseek-ai/dsh-session-reference/types'
 import type {} from '@deepseek-ai/dsh-session-title'
 import { openSyntheticSession } from './synthetic-session.ts'
@@ -34,6 +35,19 @@ async function fixture(id: SessionId): Promise<string> {
       originalMessages: 1, retainedMessages: 1, omittedMessages: 0, omittedBytes: 0, truncated: false, inputIndex: 0,
     }] },
   }), { surfaceOp: 'append' })
+  if (id === TARGET) {
+    session.append('step/start', { turn: 1, step: 1 })
+    session.append('assistant/message', {
+      stream: [],
+      turn: 1,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: `- **打开会话**：[点击打开](${SOURCE}) · [规范链接](${encodeSessionReferenceUri(SOURCE)})` }],
+        source: { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
+      }),
+    }, { surfaceOp: 'append' })
+    session.append('step/end', { turn: 1, step: 1 })
+  }
   session.append('session/title', { title: id === SOURCE ? LABEL : 'Navigation target', messageSeqs: [user.seq], source: { kind: 'fallback' } })
   session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
   return fixtureLog(session)
@@ -141,6 +155,22 @@ describe('web e2e: Session reference navigation', () => {
     await page.getByText('Source context for navigation.', { exact: true }).waitFor()
     await open(TARGET)
     await expect.poll(() => input().textContent()).toBe('Unsent source draft')
+  })
+
+  it('opens a raw Session ID Markdown link from the assistant response', async () => {
+    onTestFailed(() => saveFailureShot(page, 'reference-navigation-markdown-session-link'))
+    await open(TARGET)
+    await page.getByRole('link', { name: '点击打开', exact: true }).click()
+    await page.getByText('Source context for navigation.', { exact: true }).waitFor()
+    await open(TARGET)
+  })
+
+  it('opens a canonical dsh-session Markdown link from the assistant response', async () => {
+    onTestFailed(() => saveFailureShot(page, 'reference-navigation-canonical-markdown-session-link'))
+    await open(TARGET)
+    await page.getByRole('link', { name: '规范链接', exact: true }).click()
+    await page.getByText('Source context for navigation.', { exact: true }).waitFor()
+    await open(TARGET)
   })
 
   it('opens an atomic composer reference with the default single click and retains its identity', async () => {

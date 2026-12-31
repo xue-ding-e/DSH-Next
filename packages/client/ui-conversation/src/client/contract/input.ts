@@ -111,6 +111,12 @@ export interface SessionInput extends InputTarget {
    */
   addReferences(references: readonly ReferenceInsert[]): boolean
   /**
+   * Insert a plain reference after the retained selection as one undoable edit.
+   * @param token - One reference without surrounding whitespace.
+   * @returns Whether the editable, unclaimed draft accepted the space-delimited token.
+   */
+  addTextReference(token: string): boolean
+  /**
    * Read whether {@link addReferences} can currently edit the draft. Callers read it when they
    * present the operation; the answer does not notify changes, and addReferences rechecks it.
    * @returns false after disposal, during submission, for removed or non-continuable subagent Sessions,

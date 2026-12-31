@@ -29,6 +29,8 @@ export interface ReferenceChipProps {
   readonly contextMenuProps?: Pick<HTMLAttributes<HTMLElement>, 'onContextMenu' | 'onKeyDown' | 'tabIndex'>
   readonly label: string
   readonly title: string
+  /** Present when activation toggles an anchored menu. */
+  readonly menuOpen?: boolean
   /** Absent for display-only references and previews. */
   readonly onActivate?: () => void
 }
@@ -40,7 +42,7 @@ export interface ReferenceChipProps {
  * @returns an inline label, or a keyboard-accessible button when activation is supplied.
  */
 export function ReferenceChip({
-  appearance, label, title, onActivate, contextMenuProps, renderIcon,
+  appearance, label, title, onActivate, contextMenuProps, renderIcon, menuOpen,
 }: ReferenceChipProps): ReactNode {
   const slash = appearance === 'skill' || appearance === 'command'
   const contents = <>
@@ -58,6 +60,8 @@ export function ReferenceChip({
     >{contents}</span>
     : <button
       type="button"
+      aria-haspopup={menuOpen === undefined ? undefined : 'menu'}
+      aria-expanded={menuOpen}
       {...contextMenuProps}
       className={clsx(className, markdownCss.fileMention)}
       data-ref-chip={appearance}

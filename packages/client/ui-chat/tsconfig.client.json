@@ -43,6 +43,9 @@
       "path": "../../core/session"
     },
     {
+      "path": "../../context/session-reference/tsconfig.client.json"
+    },
+    {
       "path": "../../interaction/commands"
     },
     {
